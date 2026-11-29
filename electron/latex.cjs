@@ -190,7 +190,8 @@ function createLatexInstaller({ python, fetch: fetchFn = globalThis.fetch, onSta
     } else {
       // Python's tarfile reads .tar.xz everywhere (GNU tar needs the separate xz tool); the "tar"
       // filter keeps TinyTeX's relative symlinks (latex → pdftex) and refuses paths outside `work`
-      await run(python, ['-I', '-c', 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter="tar")', file, work]);
+      // -B: never write .pyc into the app (it would break the Mac bundle's signature; -I ignores PYTHONDONTWRITEBYTECODE)
+      await run(python, ['-I', '-B', '-c', 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter="tar")', file, work]);
     }
     const found = fs.readdirSync(work).map((d) => path.join(work, d)).find((d) => binDir(d));
     if (!found) throw new Error('the TinyTeX bundle has an unexpected layout');
@@ -209,12 +210,24 @@ function createLatexInstaller({ python, fetch: fetchFn = globalThis.fetch, onSta
   async function installPackages() {
     set({ step: 'packages', done: 0, count: PACKAGES.length, received: undefined, total: undefined });
     // a TinyTeX release is frozen; the package repository moves on daily and wants a current tlmgr
-    await tlmgr(['update', '--self']);
-    await tlmgr(['install', ...PACKAGES], (l) => {
+    await tlmgr(['update', '--self']).catch((e) => console.error('[latex] tlmgr update --self:', e.message));
+    const progress = (l) => {
       // "[3/19, 00:02/00:20] install: dvisvgm [12k]"
       const m = /^\[(\d+)\/(\d+),/.exec(l);
       if (m) set({ step: 'packages', done: Number(m[1]), count: Number(m[2]) });
-    });
+    };
+    // tlmgr picks a random CTAN mirror each run: a flaky one gets a second chance
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await tlmgr(['install', ...PACKAGES], progress);
+        return;
+      } catch (e) {
+        if (attempt < 2) continue;
+        // latex + dvisvgm are what formulas need; the engine drops any \usepackage still missing
+        if (hasTex(root)) return console.error('[latex] some packages failed, LaTeX works without them:', e.message);
+        throw e;
+      }
+    }
   }
 
   async function checkPerl() {

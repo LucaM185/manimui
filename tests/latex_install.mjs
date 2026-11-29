@@ -108,6 +108,12 @@ check(es.status === 'done' && size > 2000, `mp4 export with the Equation (${es.s
 
 check(errors.length === 0, `no page errors (${errors.join(' | ')})`);
 await app.close();
+// the install runs the bundled Python: it must not write .pyc files into the signed Mac bundle
+const bundle = APP && process.platform === 'darwin' ? APP.replace(/\/Contents\/MacOS\/[^/]+$/, '') : null;
+if (bundle && bundle.endsWith('.app')) {
+  const v = (await import('child_process')).spawnSync('codesign', ['--verify', '--deep', '--strict', bundle], { encoding: 'utf8' });
+  check(v.status === 0, `app signature still valid after the install${v.status ? ': ' + v.stderr.slice(0, 300) : ''}`);
+}
 if (!process.env.MS_TINYTEX_DIR) fs.rmSync(TMP, { recursive: true, force: true });
 console.log(fails.length ? `\n${fails.length} FAILED` : `\nall good (${el()})`);
 process.exit(fails.length ? 1 : 0);
