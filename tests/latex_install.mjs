@@ -25,7 +25,7 @@ const el = () => `${((Date.now() - t0) / 1000).toFixed(0)} s`;
 
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== 'ELECTRON_RUN_AS_NODE' && k !== 'DEBUG'));
 Object.assign(env, {
-  MANIMUI_NO_AUTOSAVE: '1', MANIMUI_HIDDEN: '1', MANIMUI_DATA: path.join(TMP, 'data'), MANIMUI_STARTUP_PROJECTS: '0',
+  MANIMUI_NO_AUTOSAVE: '1', ...(APP ? {} : { MANIMUI_HIDDEN: '1' }), MANIMUI_DATA: path.join(TMP, 'data'), MANIMUI_STARTUP_PROJECTS: '0',
   MANIMUI_PROJECTS_DIR: path.join(TMP, 'P'), MANIMUI_RECENTS: path.join(TMP, 'r.json'), MANIMUI_SETTINGS: path.join(TMP, 'settings.json'),
   MANIMUI_NO_SYSTEM_TEX: '1', ...(TEXDIR ? { MANIMUI_TINYTEX_DIR: TEXDIR } : {}),
 });
@@ -38,6 +38,8 @@ win.on('pageerror', (e) => errors.push(e.message));
 await win.setViewportSize({ width: 1512, height: 945 });
 await win.waitForSelector('.lib-card', { timeout: 90000 });
 const S = (fn, ...a) => win.evaluate(fn, ...a);
+// screenshots are diagnostics: a slow one (Xvfb in CI) must not fail the run
+const shoot = (name) => win.screenshot({ path: path.join(OUT, name), timeout: 15000 }).catch((e) => console.log(`   (screenshot ${name} skipped: ${e.message.split('\n')[0]})`));
 // (a CI retry finds the TinyTeX of the first attempt in the default folder)
 const fresh = DEFAULT_DIR ? (await S(() => window.studio.latex.get())).state !== 'done' : !fs.existsSync(TEXDIR);
 
@@ -54,7 +56,7 @@ if (!fresh) {
   await S((id) => window.__ms.store.getState().select([id]), tid);
   await win.waitForTimeout(400);
   check(await win.locator('.ins-latex [data-testid="latex-install"]').isVisible(), 'the inspector shows the same button');
-  await win.screenshot({ path: path.join(OUT, '1_missing.png') });
+  await shoot('1_missing.png');
 
   // every state the main process sends (polling can miss a step: CI downloads 60 MB in < 1 s)
   await S(() => { window.__latexSteps = []; window.studio.latex.onState((s) => s.step && window.__latexSteps.push(s.step)); });
@@ -67,7 +69,7 @@ if (!fresh) {
     const s = await S(() => window.studio.latex.get());
     if (s.step) steps.add(s.step);
     if (!shot && s.step === 'download' && s.received > 20e6) {
-      await win.screenshot({ path: path.join(OUT, '2_downloading.png') });
+      await shoot('2_downloading.png');
       shot = true;
     }
     if (s.state !== 'installing') break;
@@ -93,7 +95,7 @@ const px = await S(() => {
   let lit = 0; for (let i = 0; i < d.length; i += 16) if (d[i] + d[i + 1] + d[i + 2] > 300) lit++; return lit;
 });
 check(px > 50, `formula visible in the preview canvas (${px} bright samples)`);
-await win.screenshot({ path: path.join(OUT, '3_rendered.png') });
+await shoot('3_rendered.png');
 
 // an mp4 export (a separate manimgl process) finds the same TinyTeX
 const port = await S(() => window.__ms.store.getState().port);
