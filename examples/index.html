@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ManimUI — Examples</title>
+  <meta name="description" content="Animations made with ManimUI, a visual IDE for ManimGL: attention in transformers, prefill and decode, and how models handle variable-size inputs.">
+  <meta property="og:title" content="Made with ManimUI">
+  <meta property="og:description" content="Animations built in ManimUI, a visual IDE for ManimGL.">
+  <meta property="og:image" content="attention-variants.jpg">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23151619'/%3E%3Cpath d='M7 23 L13 9 L19 23 M10 17h6' stroke='%235b8cff' stroke-width='2.6' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3Ccircle cx='24' cy='12' r='3' fill='%23e3a55a'/%3E%3C/svg%3E">
+  <link rel="preload" as="image" href="attention-variants.jpg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <!-- Non-blocking: the videos must not wait for the font CDN. -->
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <style>
+    :root {
+      --bg: #0e0f11;
+      --bg-2: #151619;
+      --card: #1a1b1f;
+      --line: #2a2c32;
+      --text: #ececee;
+      --muted: #9a9ca5;
+      --faint: #6b6e78;
+      --accent: #5b8cff;
+      --accent-2: #3f74f5;
+      --orange: #e3a55a;
+      --teal: #6fd3c2;
+      --radius: 14px;
+    }
+    * { box-sizing: border-box; }
+    html { -webkit-text-size-adjust: 100%; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 16px/1.6 Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    .wrap { max-width: 1120px; margin: 0 auto; padding: 0 24px; }
+
+    nav { display: flex; align-items: center; justify-content: space-between; height: 68px; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 18px; color: var(--text); }
+    .brand:hover { text-decoration: none; }
+    .brand svg { width: 28px; height: 28px; }
+    .nav-links { display: flex; gap: 22px; font-size: 14px; }
+    .nav-links a { color: var(--muted); }
+    .nav-links a:hover { color: var(--text); text-decoration: none; }
+    .nav-links a[aria-current] { color: var(--text); }
+
+    .intro { position: relative; padding: 56px 0 36px; }
+    .intro::before {
+      content: ""; position: absolute; inset: -200px 0 auto; height: 520px; z-index: -1;
+      background:
+        radial-gradient(500px 240px at 25% 40%, rgba(91,140,255,.16), transparent 70%),
+        radial-gradient(420px 200px at 75% 30%, rgba(227,165,90,.10), transparent 70%);
+    }
+    h1 { font-size: clamp(32px, 5vw, 52px); line-height: 1.08; letter-spacing: -.03em; margin: 0 0 14px; font-weight: 800; }
+    h1 .grad {
+      background: linear-gradient(90deg, var(--accent), var(--teal) 60%, var(--orange));
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .lede { font-size: clamp(16px, 2vw, 18px); color: var(--muted); max-width: 640px; margin: 0; }
+
+    .gallery { display: grid; grid-template-columns: repeat(2, 1fr); gap: 22px; }
+    .ex { margin: 0; display: flex; flex-direction: column; gap: 12px; }
+    .ex.wide { grid-column: 1 / -1; }
+    .frame {
+      position: relative; aspect-ratio: 16 / 9; border-radius: var(--radius); overflow: hidden;
+      border: 1px solid var(--line); background: #0a0c10;
+      box-shadow: 0 30px 80px -30px rgba(0,0,0,.8);
+    }
+    .frame video { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: cover; }
+    .ex figcaption h2 { font-size: 18px; letter-spacing: -.01em; margin: 0 0 2px; }
+    .ex figcaption p { margin: 0; font-size: 14.5px; color: var(--muted); }
+    .ex .meta { font-size: 13px; color: var(--faint); margin-top: 4px; }
+    .ex .meta a { color: var(--muted); }
+
+    .cta {
+      margin-top: 56px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px;
+      background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px 24px;
+    }
+    .cta p { margin: 0; color: var(--muted); }
+    .cta strong { color: var(--text); }
+    .btn {
+      display: inline-flex; align-items: center; gap: 10px; font-weight: 600; font-size: 15px;
+      border-radius: 10px; padding: 12px 20px; background: var(--accent-2); color: #fff;
+      box-shadow: 0 8px 30px -8px rgba(63,116,245,.6); transition: background .15s, transform .15s;
+    }
+    .btn:hover { background: var(--accent); text-decoration: none; transform: translateY(-1px); }
+    .btn svg { width: 18px; height: 18px; }
+
+    footer { border-top: 1px solid var(--line); margin-top: 64px; padding: 28px 0 40px; color: var(--faint); font-size: 14px; }
+    footer .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    footer a { color: var(--muted); }
+
+    @media (max-width: 760px) {
+      .gallery { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 560px) {
+      .wrap { padding: 0 16px; }
+      .nav-links a.hide-sm { display: none; }
+      .intro { padding-top: 32px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="wrap">
+    <nav>
+      <a class="brand" href="../">
+        <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#1a1b1f" stroke="#2a2c32"/><path d="M7 23 L13 9 L19 23 M10 17h6" stroke="#5b8cff" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/><circle cx="24" cy="12" r="3" fill="#e3a55a"/></svg>
+        ManimUI
+      </a>
+      <div class="nav-links">
+        <a href="./" aria-current="page">Examples</a>
+        <a href="../#download">Download</a>
+        <a class="hide-sm" href="https://github.com/LucaM185/manimui/releases">Releases</a>
+        <a href="https://github.com/LucaM185/manimui">GitHub</a>
+      </div>
+    </nav>
+  </header>
+
+  <main class="wrap">
+    <section class="intro">
+      <h1>Made with <span class="grad">ManimUI</span></h1>
+      <p class="lede">These animations were built in ManimUI's timeline and live preview, then exported with ManimGL. Each one is a regular ManimUI project.</p>
+    </section>
+
+    <section class="gallery" aria-label="Example animations">
+      <figure class="ex wide">
+        <div class="frame">
+          <video muted loop playsinline preload="metadata" poster="attention-variants.jpg" width="1920" height="1080" aria-label="Animation: from multi-head attention to compressed sparse attention">
+            <source src="attention-variants.mp4" type="video/mp4">
+          </video>
+        </div>
+        <figcaption>
+          <h2>From multi-head to sparse attention</h2>
+          <p>One attention diagram changes step by step: MHA → latent attention (MLA) → DeepSeek sparse attention → compressed sparse → heavily compressed. Each step highlights what changed.</p>
+          <div class="meta">55 s · camera zooms, staged reveals · <a href="attention-variants.mp4">open video</a></div>
+        </figcaption>
+      </figure>
+
+      <figure class="ex">
+        <div class="frame">
+          <video muted loop playsinline preload="none" poster="prefill.jpg" width="1920" height="1080" aria-label="Animation: attention during prefill">
+            <source src="prefill.mp4" type="video/mp4">
+          </video>
+        </div>
+        <figcaption>
+          <h2>Attention: prefill</h2>
+          <p>Q, K and V projections, the causal relevance matrix, softmax per row and the weighted sum, with K and V written to the KV cache.</p>
+          <div class="meta">15 s · <a href="prefill.mp4">open video</a></div>
+        </figcaption>
+      </figure>
+
+      <figure class="ex">
+        <div class="frame">
+          <video muted loop playsinline preload="none" poster="decode.jpg" width="1920" height="1080" aria-label="Animation: attention during decode">
+            <source src="decode.mp4" type="video/mp4">
+          </video>
+        </div>
+        <figcaption>
+          <h2>Attention: decode</h2>
+          <p>The same diagram for a single new token: its query reads every cached key and value, and only its own k and v are added to the cache.</p>
+          <div class="meta">15 s · <a href="decode.mp4">open video</a></div>
+        </figcaption>
+      </figure>
+
+      <figure class="ex wide">
+        <div class="frame">
+          <video muted loop playsinline preload="none" poster="variable-size-inputs.jpg" width="1920" height="1080" aria-label="Animation: handling variable-size inputs">
+            <source src="variable-size-inputs.mp4" type="video/mp4">
+          </video>
+        </div>
+        <figcaption>
+          <h2>Handling variable-size inputs</h2>
+          <p>An MLP takes a fixed number of inputs, but a sentence can have any length. The 3D scene goes from one network per word, to a layer where tokens communicate, to a recurrent state that carries information from token to token.</p>
+          <div class="meta">42 s · 3D scene · <a href="variable-size-inputs.mp4">open video</a></div>
+        </figcaption>
+      </figure>
+    </section>
+
+    <div class="cta">
+      <p><strong>Make your own.</strong> ManimUI is free and open source for macOS, Windows and Linux.</p>
+      <a class="btn" href="../#download">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M5 21h14"/></svg>
+        Download ManimUI
+      </a>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>ManimUI · open source under AGPL-3.0</span>
+      <span><a href="https://github.com/LucaM185/manimui">GitHub</a> · Built on <a href="https://github.com/3b1b/manim">ManimGL</a></span>
+    </div>
+  </footer>
+
+  <script>
+  (function () {
+    // Autoplay only the videos on screen: an off-screen video downloads nothing
+    // (preload="none") until it scrolls near the viewport, and pauses when it leaves.
+    var videos = Array.prototype.slice.call(document.querySelectorAll(".frame video"));
+    var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduce || !("IntersectionObserver" in window)) {
+      videos.forEach(function (v) { v.controls = true; if (!reduce) v.play().catch(function () {}); });
+      return;
+    }
+    var io = new IntersectionObserver(function (entries) {
+      entries.forEach(function (e) {
+        var v = e.target;
+        if (e.isIntersecting) {
+          v.preload = "auto";
+          var p = v.play();
+          if (p && p.catch) p.catch(function () { v.controls = true; });
+        } else if (!v.paused) {
+          v.pause();
+        }
+      });
+    }, { rootMargin: "150px 0px" });
+    videos.forEach(function (v) { io.observe(v); });
+  })();
+  </script>
+</body>
+</html>
