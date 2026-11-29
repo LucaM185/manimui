@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
-  AlertTriangle, ArrowUp, BookOpen, Check, ChevronRight, Clock, Eye, FileCode, KeyRound, Loader2, MessageCirclePlus,
+  AlertTriangle, ArrowUp, BookOpen, Check, ChevronRight, Clock, Eye, FileCode, ImagePlus, KeyRound, Loader2, MessageCirclePlus,
   MousePointerClick, Pencil, Plus, RotateCcw, Rows3, Search, Settings2, Sparkles, Square, Trash2, Undo2, Video, X,
 } from 'lucide-react';
 import { useStore } from '../store';
 import { CAMERA_ID } from '../ops';
 import { canUndoTurn, deleteChat, listChats, newChat, refreshStatus, resumeChat, retry, rewindTo, send, stop, undoTurn, useAgent, type ChatItem } from '../agent/agent';
 import type { ChatMeta } from '../types';
+import { MAX_ATTACHMENTS, isImageFile, toAttachment } from '../agent/images';
 
 const TOOL_ICONS: Record<string, any> = {
   add_clips: Plus,
@@ -137,6 +138,7 @@ function pretty(s: string) {
 function UserRow({ it, running }: { it: Extract<ChatItem, { kind: 'user' }>; running: boolean }) {
   const [confirm, setConfirm] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [zoom, setZoom] = useState<string | null>(null);
   const ready = !!(it.checkpoint || it.snapshot);
   const title = running
     ? 'Stop the agent to go back'
@@ -157,8 +159,20 @@ function UserRow({ it, running }: { it: Extract<ChatItem, { kind: 'user' }>; run
         >
           <RotateCcw size={12} />
         </button>
-        <div className="ag-user" data-testid="agent-user">{it.text}</div>
+        <div className="ag-user-body">
+          {it.images && it.images.length > 0 && (
+            <div className="ag-user-imgs" data-testid="agent-user-images">
+              {it.images.map((url, i) => (
+                <button key={i} className="ag-user-img" onClick={() => setZoom(url)} title="View image">
+                  <img src={url} alt={`attached image ${i + 1}`} />
+                </button>
+              ))}
+            </div>
+          )}
+          {(it.text || !it.images?.length) && <div className="ag-user" data-testid="agent-user">{it.text}</div>}
+        </div>
       </div>
+      {zoom && <ImageZoom url={zoom} onClose={() => setZoom(null)} />}
       {confirm && !running && (
         <div className="ag-back-confirm" data-testid="agent-back-confirm">
           <span className="grow">Restore the project and chat to before this message?</span>
@@ -177,6 +191,20 @@ function UserRow({ it, running }: { it: Extract<ChatItem, { kind: 'user' }>; run
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+/** An attached image at full size; click or Escape closes it. */
+function ImageZoom({ url, onClose }: { url: string; onClose: () => void }) {
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); onClose(); } };
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
+  }, [onClose]);
+  return (
+    <div className="ag-zoom" onClick={onClose} data-testid="agent-image-zoom">
+      <img src={url} alt="attached image" />
     </div>
   );
 }
@@ -316,6 +344,10 @@ export default function AgentPanel() {
   const phase = useAgent((s) => s.phase);
   const status = useAgent((s) => s.status);
   const draft = useAgent((s) => s.draft);
+  const attachments = useAgent((s) => s.attachments);
+  const [dropping, setDropping] = useState(false);
+  const [zoom, setZoom] = useState<string | null>(null);
+  const filePick = useRef<HTMLInputElement>(null);
   const selection = useStore((s) => s.selection);
   const clips = useStore((s) => s.project.clips);
   const scroller = useRef<HTMLDivElement>(null);
@@ -342,18 +374,68 @@ export default function AgentPanel() {
     el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
   }, [draft]);
 
-  const submit = (text = draft) => {
-    if (!text.trim() || running || !status?.configured) return;
+  const visionOff = status?.vision === false;
+  const canSend = !!(draft.trim() || attachments.length) && !!status?.configured;
+  const submit = () => {
+    if (!canSend || running) return;
     stick.current = true;
-    send(text);
+    send(draft, undefined, attachments.map((a) => a.url));
   };
+
+  /** Attach image files (paste, drop or the image button) to the message being written. */
+  const attach = async (files: File[]) => {
+    const imgs = files.filter(isImageFile);
+    if (!imgs.length) return;
+    const toast = useStore.getState().toast;
+    if (visionOff) {
+      toast(`${status?.label || 'This model'} is set up without image input. Turn on “Image input” for it in Settings to attach images.`, 'error');
+      return;
+    }
+    const room = MAX_ATTACHMENTS - useAgent.getState().attachments.length;
+    if (room <= 0) {
+      toast(`A message can carry up to ${MAX_ATTACHMENTS} images.`, 'error');
+      return;
+    }
+    if (imgs.length > room) toast(`Only the first ${room} image${room > 1 ? 's were' : ' was'} attached (up to ${MAX_ATTACHMENTS} per message).`, 'error');
+    const sid = useStore.getState().sessionId;
+    const done = await Promise.all(imgs.slice(0, room).map((f) => toAttachment(f, f.name || 'pasted image').catch(() => null)));
+    const ok = done.filter(Boolean) as NonNullable<(typeof done)[number]>[];
+    if (ok.length < done.length) toast(`${done.length - ok.length === 1 ? 'One image' : 'Some images'} could not be read.`, 'error');
+    if (!ok.length || useStore.getState().sessionId !== sid) return;
+    useAgent.setState({ attachments: [...useAgent.getState().attachments, ...ok].slice(0, MAX_ATTACHMENTS) });
+    input.current?.focus();
+  };
+  const removeAttachment = (id: string) => useAgent.setState({ attachments: useAgent.getState().attachments.filter((a) => a.id !== id) });
+  const hasFiles = (e: React.DragEvent) => e.dataTransfer.types.includes('Files');
 
   const selNames = selection.map((id) => (id === CAMERA_ID ? 'Camera' : id.startsWith('__morph__:') ? `Transform of ${clips.find((c) => '__morph__:' + c.id === id)?.name ?? '?'}` : clips.find((c) => c.id === id)?.name)).filter(Boolean) as string[];
   const lastIsStreaming = items.length > 0 && items[items.length - 1].kind === 'assistant' && (items[items.length - 1] as any).streaming;
   const showWorking = running && !lastIsStreaming && !(items[items.length - 1]?.kind === 'tool' && (items[items.length - 1] as any).status !== 'ok' && (items[items.length - 1] as any).status !== 'error');
 
   return (
-    <aside className="panel agent" data-testid="agent-panel">
+    <aside
+      className={`panel agent ${dropping ? 'dropping' : ''}`}
+      data-testid="agent-panel"
+      onDragOver={(e) => {
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+        if (!dropping) setDropping(true);
+      }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setDropping(false); }}
+      onDrop={(e) => {
+        setDropping(false);
+        if (!hasFiles(e)) return;
+        e.preventDefault();
+        attach([...e.dataTransfer.files]);
+      }}
+    >
+      {dropping && (
+        <div className="ag-drop" data-testid="agent-drop">
+          <ImagePlus size={22} />
+          <span>{visionOff ? 'This model is set up without image input' : 'Drop images to attach them'}</span>
+        </div>
+      )}
       <div className="ag-scroll" ref={scroller} onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40; }}>
         {status && !status.configured && (
           <div className="ag-nokey">
@@ -405,6 +487,17 @@ export default function AgentPanel() {
           </div>
         )}
         <div className="ag-input">
+          {attachments.length > 0 && (
+            <div className="ag-attachments" data-testid="agent-attachments">
+              {attachments.map((a) => (
+                <div key={a.id} className="ag-attachment" title={a.name} data-testid="agent-attachment">
+                  <img src={a.url} alt={a.name} onClick={() => setZoom(a.url)} />
+                  <button className="ag-attachment-x" onClick={() => removeAttachment(a.id)} title="Remove" data-testid="agent-attachment-remove"><X size={10} /></button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="ag-input-row">
           <textarea
             ref={input}
             rows={1}
@@ -415,17 +508,46 @@ export default function AgentPanel() {
               if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                 e.preventDefault();
                 submit();
+              } else if (e.key === 'Backspace' && !draft && attachments.length && e.currentTarget.selectionStart === 0) {
+                e.preventDefault();
+                removeAttachment(attachments[attachments.length - 1].id);
               }
+            }}
+            onPaste={(e) => {
+              const files = [...e.clipboardData.files].filter(isImageFile);
+              if (!files.length) return;
+              e.preventDefault();
+              attach(files);
             }}
             data-testid="agent-input"
             spellCheck
           />
+          <input
+            ref={filePick}
+            type="file"
+            accept="image/*"
+            multiple
+            hidden
+            onChange={(e) => { attach([...(e.target.files || [])]); e.target.value = ''; }}
+            data-testid="agent-file"
+          />
+          <button
+            className="ag-attach"
+            onClick={() => filePick.current?.click()}
+            disabled={visionOff}
+            title={visionOff ? `${status?.label || 'This model'} is set up without image input (Settings)` : 'Attach images (or paste / drop them here)'}
+            data-testid="agent-attach"
+          >
+            <ImagePlus size={15} />
+          </button>
           {running ? (
             <button className="ag-send stop" onClick={() => stop()} title="Stop" data-testid="agent-stop"><Square size={11} fill="currentColor" /></button>
           ) : (
-            <button className="ag-send" onClick={() => submit()} disabled={!draft.trim() || !status?.configured} title="Send (↩)" data-testid="agent-send"><ArrowUp size={15} /></button>
+            <button className="ag-send" onClick={() => submit()} disabled={!canSend} title="Send (↩)" data-testid="agent-send"><ArrowUp size={15} /></button>
           )}
+          </div>
         </div>
+        {zoom && <ImageZoom url={zoom} onClose={() => setZoom(null)} />}
         <div className="ag-hint faint">↩ send · ⇧↩ new line · ⌘L focus</div>
       </div>
     </aside>

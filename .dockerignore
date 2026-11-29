@@ -14,6 +14,7 @@ engine/imported_frames
 **/__pycache__
 tests/out
 *.manimui
+examples
 release-*
 # CC BY-NC-SA (non-commercial) library content: kept locally, never published (see engine/library_imported.py)
 engine/manimui_library/non-commercial/

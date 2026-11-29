@@ -40,6 +40,10 @@ MS_TAG=win MS_APP="$(cygpath -w "$APP")" MS_EXPECT_SOFTWARE_GL=1 run_retry node 
 echo "== Settings tab test"
 MS_APP="$(cygpath -w "$APP")" run_retry node tests/settings.mjs || { fail=1; failed+=('Settings test'); }
 
+# real download (~130 MB) into %APPDATA%\TinyTeX; the runner's TinyTeX on PATH is hidden from the app
+echo "== Install LaTeX (TinyTeX) from the Equation's error"
+MS_APP="$(cygpath -w "$APP")" MS_TINYTEX_DIR=default run_retry node tests/latex_install.mjs || { fail=1; failed+=('Install LaTeX test'); }
+
 if [ $fail = 0 ]; then echo "WINDOWS TESTS PASS"; else
   echo "WINDOWS TESTS FAILED: ${failed[*]}"
   for f in "${failed[@]}"; do echo "::error title=Windows test failed::$f (search the log for its == section and ✗ lines)"; done

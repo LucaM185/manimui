@@ -7,7 +7,8 @@
 #   packaging/mac/build.sh --release   public build, notarized + stapled → release/mac/:
 #       ManimUI-arm64.dmg (download), ManimUI-arm64-mac.zip + .blockmap (in-app updates),
 #       latest-mac.yml (update feed). Upload with scripts/release-mac.sh.
-# LaTeX is not bundled: the app uses MacTeX from /Library/TeX/texbin if it is installed.
+# LaTeX is not bundled: the app uses MacTeX from /Library/TeX/texbin if it is installed, or offers
+# to install TinyTeX into ~/Library/TinyTeX (electron/latex.cjs).
 # The non-commercial library content (gitignored) is included only for this machine's own install;
 # MS_PUBLIC=1 (implied by --release) leaves it out — required for anything that gets distributed.
 # Builds with that content are marked (package.json manimuiLocalBuild) so the in-app updater

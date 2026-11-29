@@ -2,7 +2,7 @@
 // the per-part timing stored in Clip.parts. The engine (studio_runtime.Clip.set_parts) plays the
 // same rules: a part's missing fields come from its nearest overridden ancestor, then the clip.
 import { useEffect, useState } from 'react';
-import type { AnimSpec, Clip, PartNode, PartSpec } from './types';
+import type { AnimSpec, Clip, GlobalVar, PartNode, PartSpec } from './types';
 import { useStore } from './store';
 import { base } from './engine';
 import { thumbKey } from './clipThumbs';
@@ -16,10 +16,10 @@ const lastGood = new Map<string, PartNode>();
 const listeners = new Set<() => void>();
 let queue: Promise<void> = Promise.resolve();
 
-function request(key: string, c: Clip) {
+function request(key: string, c: Clip, globals: GlobalVar[] = useStore.getState().project.globals || []) {
   const entry: Entry = { tree: null, error: null };
   cache.set(key, entry);
-  const gl = globalsFor(c, useStore.getState().project.globals).map((g) => ({ name: g.name, type: g.type, value: g.value }));
+  const gl = globalsFor(c, globals).map((g) => ({ name: g.name, type: g.type, value: g.value }));
   queue = queue.then(async () => {
     try {
       const r = await fetch(`${base()}/clip-parts`, {
@@ -35,6 +35,14 @@ function request(key: string, c: Clip) {
     }
     listeners.forEach((l) => l());
   });
+}
+
+let generation = 0;
+/** Forgets the structures that failed (LaTeX was just installed): the clips on screen ask again. */
+export function retryFailedParts() {
+  for (const [k, e] of cache) if (e.error) cache.delete(k);
+  generation++;
+  listeners.forEach((l) => l());
 }
 
 /** The clip's submobject tree (null until the engine answered, or when it can't be built). */
@@ -53,7 +61,7 @@ export function useClipParts(c: Clip | undefined): PartNode | null {
     if (!c || !port || cache.has(key)) return;
     const t = setTimeout(() => request(key, c), 300);
     return () => clearTimeout(t);
-  }, [key, port]);
+  }, [key, port, generation]);
   if (!c) return null;
   const e = cache.get(key);
   if (e?.tree) lastGood.set(c.id, e.tree);
@@ -93,9 +101,9 @@ export function cachedParts(c: Clip): PartNode | null {
 }
 
 /** Fetch (or reuse) the tree without a component (agent tools). */
-export async function loadClipParts(c: Clip): Promise<PartNode | null> {
-  const key = thumbKey(c);
-  if (!cache.has(key)) request(key, c);
+export async function loadClipParts(c: Clip, globals?: GlobalVar[]): Promise<PartNode | null> {
+  const key = thumbKey(c, globals);
+  if (!cache.has(key)) request(key, c, globals);
   await queue;
   return cache.get(key)?.tree || null;
 }

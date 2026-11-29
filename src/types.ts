@@ -365,7 +365,14 @@ export interface AppSettings {
 
 export type AiProvider = 'openrouter' | 'custom';
 
-export interface AiStatus { configured: boolean; model: string; provider?: AiProvider; label?: string }
+export interface AiStatus {
+  configured: boolean;
+  model: string;
+  provider?: AiProvider;
+  label?: string;
+  /** the model takes image input (false only for a custom provider with images turned off) */
+  vision?: boolean;
+}
 export type ThinkingEffort = 'off' | 'minimal' | 'low' | 'medium' | 'high';
 
 /** Model options, per provider. null = the default (OpenRouter: the agent's own cap; custom: the server's). */
@@ -402,6 +409,18 @@ export type AiSettingsPatch = {
   custom?: Partial<Omit<AiModelOptions, 'maxTokens' | 'temperature'> & { maxTokens: number | string | null; temperature: number | string | null; name: string; baseUrl: string; apiKey: string | null; vision: boolean; cache: boolean }>;
 };
 
+/** "Install LaTeX" progress from the main process (electron/latex.cjs). */
+export interface LatexStatus {
+  state: 'idle' | 'installing' | 'done' | 'error';
+  dir: string;
+  step?: 'prepare' | 'download' | 'extract' | 'packages' | null;
+  received?: number;
+  total?: number;
+  done?: number;
+  count?: number;
+  error?: string | null;
+}
+
 /** Self-update status from the main process (electron/main.cjs "updates"). */
 export interface UpdateStatus {
   state: 'idle' | 'checking' | 'latest' | 'available' | 'downloading' | 'ready' | 'error';
@@ -423,6 +442,21 @@ export interface UpdateStatus {
   lastCheck: string | null;
 }
 
+/** Claude Code connection (Settings → Claude Code) */
+export interface McpStatus {
+  enabled: boolean;
+  port: number | null;
+  ready: boolean;
+  /** `claude mcp add-json …` to run by hand */
+  command: string;
+  /** registered in Claude Code's user config */
+  added: boolean;
+  /** …with this app's current paths (false after the app moved) */
+  current: boolean;
+  /** Codex: entry in ~/.codex/config.toml */
+  codex: { added: boolean; current: boolean; file: string; toml: string };
+}
+
 declare global {
   interface Window {
     studio: {
@@ -434,7 +468,7 @@ declare global {
       openProject: () => Promise<{ path: string; data: Project } | null>;
       readProject: (p: string) => Promise<{ path: string; data: Project }>;
       saveProject: (path: string | null, data: Project, saveAs?: boolean) => Promise<string | null>;
-      autosaveProject: (path: string | null, data: Project) => Promise<{ path?: string; error?: string; disabled?: boolean }>;
+      autosaveProject: (path: string | null, data: Project) => Promise<{ path?: string; error?: string; disabled?: boolean; linked?: boolean }>;
       autosaveEnabled: () => Promise<boolean>;
       projects: {
         list: () => Promise<{ dir: string; projects: ProjectEntry[] }>;
@@ -501,12 +535,38 @@ declare global {
         openPage: () => Promise<void>;
         onState: (cb: (s: UpdateStatus) => void) => () => void;
       };
+      latex?: {
+        get: () => Promise<LatexStatus>;
+        install: () => Promise<LatexStatus>;
+        onState: (cb: (s: LatexStatus) => void) => () => void;
+      };
       openExternal?: (url: string) => Promise<void>;
       ai: {
         status: () => Promise<AiStatus>;
         chat: (reqId: string, body: any) => Promise<AiChatResult>;
         abort: (reqId: string) => Promise<boolean>;
         onEvent: (cb: (ev: AiStreamEvent) => void) => () => void;
+      };
+      /** the project service (MCP agents) ↔ this window's tabs (serviceSync.ts) */
+      svc?: {
+        attach: (path: string) => Promise<{ id: string; rev: number; savedRev: number; path: string; project: Project; savedProject: Project | null } | null>;
+        push: (req: { id: string; baseRev: number; project: Project }) => Promise<{ rev?: number; project?: Project; conflicts?: string[]; error?: string }>;
+        save: (id: string) => Promise<{ path?: string; rev?: number; error?: string }>;
+        detach: (id: string) => void;
+        screen: (path: string | null) => void;
+        realpath: (path: string) => Promise<string>;
+        onEvent: (cb: (name: string, ev: any) => void) => () => void;
+        onRequest: (cb: (name: string, req: any) => Promise<any>) => void;
+      };
+      mcp?: {
+        ready: (tools: any[]) => void;
+        result: (id: string, result: { ok: boolean; text: string; images?: { t: number; url: string }[] }) => void;
+        onCall: (cb: (call: { id: string; name: string; args: any }) => void) => () => void;
+        capture: (opts: { rect?: { x: number; y: number; width: number; height: number }; maxWidth?: number }) => Promise<{ url?: string; width?: number; height?: number; error?: string }>;
+        input: (events: any[]) => Promise<{ ok?: boolean; notes?: string[]; error?: string }>;
+        status: () => Promise<McpStatus>;
+        addToClaude: () => Promise<McpStatus & { ok: boolean; error?: string }>;
+        addToCodex: () => Promise<McpStatus & { ok: boolean; error?: string }>;
       };
       platform: string;
     };

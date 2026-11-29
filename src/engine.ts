@@ -1,11 +1,12 @@
 // Client for the python render engine
 import type { FrameMeta, LibraryData, LibraryItem, Project } from './types';
-import { useStore } from './store';
 import type { GlInfo } from './quality';
+import { domainEnv } from './env';
+// the live preview (FrameFetcher) and reloadLibrary belong to the app window and use its store
+import { useStore } from './store';
 
 export function base() {
-  const port = useStore.getState().port;
-  return `http://127.0.0.1:${port}`;
+  return `http://127.0.0.1:${domainEnv().port()}`;
 }
 
 export async function fetchHealth(): Promise<{ ok: boolean; gl?: GlInfo }> {
@@ -80,6 +81,25 @@ export async function exportCode(project: Project, out: string) {
   return r.json();
 }
 
+/** X-Pixel-Bytes gives the length of the RGBA image; the remaining bytes carry the frame metadata. */
+export async function fetchFramePixels(request: {
+  project: Project; t: number; w: number; h: number; state?: string; seq?: number; thumb?: boolean;
+  view?: { x: number; y: number; zoom: number } | null;
+}) {
+  const response = await fetch(`${base()}/frame`, {
+    method: 'POST', body: JSON.stringify({ ...request, meta_in_body: true }),
+  });
+  if (!response.ok) throw new Error(`engine returned ${response.status}: ${(await response.text()).slice(0, 300)}`);
+  const buffer = await response.arrayBuffer();
+  const legacy = response.headers.get('X-Meta');
+  // Older engines only return pixels in the body. The renderer can clamp the requested resolution.
+  const size = legacy ? buffer.byteLength : Number(response.headers.get('X-Pixel-Bytes'));
+  if (!Number.isSafeInteger(size) || size <= 0 || size > buffer.byteLength) throw new Error('Invalid pixel length in frame response');
+  const meta: FrameMeta = JSON.parse(legacy ? decodeURIComponent(legacy) : new TextDecoder().decode(new Uint8Array(buffer, size)));
+  const pixels = new Uint8ClampedArray(buffer, 0, size);
+  return { meta, pixels };
+}
+
 /**
  * Latest-wins frame fetcher. Up to MAX_IN_FLIGHT requests run at once so the engine already has
  * the next frame queued while the app reads, draws and re-renders the previous one (one at a time
@@ -112,17 +132,10 @@ export class FrameFetcher {
     this.inFlight++;
     const seq = ++this.seq;
     try {
-      const r = await fetch(`${base()}/frame`, {
-        method: 'POST',
-        // the engine keeps one preview state per open project
-        body: JSON.stringify({ project: job.project, t: job.t, w: job.w, h: job.h, view: job.view || undefined, seq, state: useStore.getState().sessionId }),
-      });
-      if (!r.ok) throw new Error(`engine returned ${r.status}: ${(await r.text()).slice(0, 300)}`);
-      const meta: FrameMeta = JSON.parse(decodeURIComponent(r.headers.get('X-Meta') || '{}'));
-      const buf = await r.arrayBuffer();
+      const { meta, pixels } = await fetchFramePixels({ ...job, seq, state: useStore.getState().sessionId });
       if (seq > this.shown) {
         this.shown = seq;
-        this.onFrame(new Uint8ClampedArray(buf), meta, job.project);
+        this.onFrame(pixels, meta, job.project);
       }
     } catch (e) {
       if (seq > this.shown) this.onError(e);
@@ -135,21 +148,9 @@ export class FrameFetcher {
 
 /** One-off frame render (used by the AI agent). Returns the meta and, if asked, a PNG data URL. */
 export async function renderFrame(project: Project, t: number, w: number, h: number, png = true, state?: string): Promise<{ meta: FrameMeta; png?: string }> {
-  const r = await fetch(`${base()}/frame`, { method: 'POST', body: JSON.stringify({ project, t, w, h, state }) });
-  if (!r.ok) throw new Error(`engine returned ${r.status}: ${(await r.text()).slice(0, 300)}`);
-  const meta: FrameMeta = JSON.parse(decodeURIComponent(r.headers.get('X-Meta') || '{}'));
-  const buf = await r.arrayBuffer();
+  const { meta, pixels } = await fetchFramePixels({ project, t, w, h, state });
   if (!png) return { meta };
-  const canvas = new OffscreenCanvas(meta.w, meta.h);
-  const ctx = canvas.getContext('2d')!;
-  ctx.putImageData(new ImageData(new Uint8ClampedArray(buf), meta.w, meta.h), 0, 0);
-  const blob = await canvas.convertToBlob({ type: 'image/png' });
-  const url = await new Promise<string>((res, rej) => {
-    const fr = new FileReader();
-    fr.onload = () => res(fr.result as string);
-    fr.onerror = () => rej(fr.error);
-    fr.readAsDataURL(blob);
-  });
+  const url = await domainEnv().encodePng(pixels.buffer.slice(0, pixels.byteLength), meta.w, meta.h);
   return { meta, png: url };
 }
 

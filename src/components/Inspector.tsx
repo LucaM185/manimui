@@ -16,6 +16,8 @@ import CodeKnobs, { PartStyle } from './CodeKnobs';
 import { findNode, useClipParts } from '../parts';
 import { deleteSelection, duplicateSelection, groupProblem, groupSelection, removeTransform } from '../actions';
 import { exitWindow, isMorph, useClipThumb } from '../clipThumbs';
+import LatexInstall from './LatexInstall';
+import { isLatexMissing } from '../latex';
 import { CategoryIcon } from '../icons';
 import {
   AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignStartHorizontal, AlignStartVertical,
@@ -632,7 +634,9 @@ function ClipInspector({ clip, error }: { clip: Clip; error?: string }) {
           <div className="muted small ins-sub"><CategoryIcon category={item?.category || 'Custom'} size={11} /> {item?.name}{item?.dynamic || clip.dynamic ? ' · animated' : ''}{clip.code ? ' · custom code' : ''}</div>
         </div>
       </div>
-      {error && <div className="ins-error" onClick={() => editClipCode(clip.id)}><AlertTriangle size={12} /> {error}</div>}
+      {error && (isLatexMissing(error)
+        ? <div className="ins-latex"><LatexInstall compact /></div>
+        : <div className="ins-error" onClick={() => editClipCode(clip.id)}><AlertTriangle size={12} /> {error}</div>)}
       <div className="ins-scroll" key={clip.id}>
         <ClipFields clip={clip} focus={focus} />
       </div>

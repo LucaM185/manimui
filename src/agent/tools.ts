@@ -1,7 +1,7 @@
 // Tools the AI agent can call. Each one edits the agent's own project through a DocHandle: when
 // that project is on screen the timeline, preview and inspector update while the agent works;
 // when the user has switched to another project, the edits still land in the right one.
-import { useStore } from '../store';
+import { lib as envLib, domainEnv } from '../env';
 import type { DocHandle } from '../sessions';
 import { fetchCode, renderFrame } from '../engine';
 import type { AnimSpec, Clip, ClipInfo, GlobalType, LibraryItem, PartNode, PartSpec, Project, Track } from '../types';
@@ -10,7 +10,6 @@ import { GLOBAL_TYPES, coerceGlobalValue, deleteGlobal, evalLayout, globalUsage,
 import { describeView, fitView, presetAngles, VIEW_PRESETS, type V3 } from '../view3d';
 import { CAMERA_ID, DEFAULT_TRANSFORM, cameraAt, FRAME_H, FRAME_W, TKEYS, emptyTrackIds, insertTrack, joinMorphTrack, makeClip, removeEmptyTracks, resolveOverlap, round, trackIsFree, uid } from '../ops';
 
-const S = () => useStore.getState();
 
 export interface ToolResult {
   ok: boolean;
@@ -47,7 +46,7 @@ const clipProps = {
   name: { type: 'string', description: 'display name' },
   start: num('start time in seconds (absolute)'),
   duration: num('length in seconds'),
-  track: { type: 'string', description: 'track id or track name. An unknown name creates a new track at the front. Omit to use the front-most free track.' },
+  track: { type: 'string', description: 'track id or track name. An unknown name creates a new track at the front. On creation, omit to use the clip name as its track name.' },
   x: num('static position x'), y: num('static position y'),
   layout: {
     type: ['object', 'null'],
@@ -82,7 +81,7 @@ export const TOOL_DEFS = [
     type: 'function',
     function: {
       name: 'add_clips',
-      description: 'Add one or more clips (mobjects) to the timeline. Returns their ids plus any warnings or render errors.',
+      description: 'Add named clips for independently movable objects. A matrix with its indices or an arrow with its tip is one clip. Returns ids, warnings and per-clip render errors.',
       parameters: {
         type: 'object',
         properties: {
@@ -96,10 +95,27 @@ export const TOOL_DEFS = [
     type: 'function',
     function: {
       name: 'update_clips',
-      description: 'Change existing clips. Only the fields you pass change; params are merged; effects and keyframes are replaced when given.',
+      description: 'Edit existing clip ids in place. Read the latest state to preserve manual layout and part offsets. Omitted fields are preserved; params merge; supplied effects and keyframes replace the old lists.',
       parameters: {
         type: 'object',
-        properties: { updates: { type: 'array', items: { type: 'object', properties: { id: { type: 'string', description: 'clip id' }, ...clipProps }, required: ['id'] } } },
+        properties: {
+          updates: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string', description: 'clip id' },
+                ...clipProps,
+                code_edits: {
+                  type: 'array',
+                  description: 'Small changes to the clip\'s existing custom code instead of resending all of it: each `old` must appear exactly once in the current code (after `code`, if both are given) and is replaced by `new` — or, with all: true, every occurrence is (e.g. a colour literal). Applied in order; if any edit does not match, the clip\'s code is left unchanged.',
+                  items: { type: 'object', properties: { old: { type: 'string' }, new: { type: 'string' }, all: { type: 'boolean', description: 'replace every occurrence (at least one must exist)' } }, required: ['old', 'new'] },
+                },
+              },
+              required: ['id'],
+            },
+          },
+        },
         required: ['updates'],
       },
     },
@@ -221,8 +237,24 @@ export const TOOL_DEFS = [
 // ------------------------------------------------------------------ project summary for the model
 const r3 = (v: number) => round(Number(v) || 0, 3);
 
+/** Exact-match replacements in a clip's code (all or nothing), for update_clips code_edits. */
+export function applyCodeEdits(code: string, edits: any[]): { code: string; error?: string } {
+  let out = code;
+  for (const [i, ed] of edits.entries()) {
+    const old = typeof ed?.old === 'string' ? ed.old : '';
+    const rep = typeof ed?.new === 'string' ? ed.new : null;
+    if (!old || rep === null) return { code, error: `edit ${i + 1} needs a non-empty "old" and a "new" string` };
+    const at = out.indexOf(old);
+    if (at < 0) return { code, error: `edit ${i + 1}: "old" not found in the code${i ? ' (after the earlier edits)' : ''}` };
+    if (ed.all === true) { out = out.split(old).join(rep); continue; }
+    if (out.indexOf(old, at + 1) >= 0) return { code, error: `edit ${i + 1}: "old" appears more than once; include more surrounding text, or pass all: true to replace every occurrence` };
+    out = out.slice(0, at) + rep + out.slice(at + old.length);
+  }
+  return { code: out };
+}
+
 export function compactProject(p: Project) {
-  const lib = S().library;
+  const lib = domainEnv().library();
   const nonDefault = (c: Clip) => {
     const it = lib?.items.find((i) => i.id === c.item);
     const out: Record<string, any> = {};
@@ -279,8 +311,8 @@ export function editorState(d: DocHandle) {
   const s = d.get();
   const sel = s.selection.map((id) => (id === CAMERA_ID ? 'camera' : id.startsWith('__morph__:') ? `the transform that morphs ${id.slice(10)} (${s.project.clips.find((c) => '__morph__:' + c.id === id)?.name ?? '?'}) into the next clip` : `${id} (${s.project.clips.find((c) => c.id === id)?.name ?? '?'})`));
   // the live preview's errors only describe this project while it's on screen
-  const meta = d.active() ? S().meta : null;
-  const errors = Object.entries(meta?.errors || {}).map(([id, e]) => `${id}: ${String(e).split('\n').slice(-3).join(' ').slice(0, 300)}`);
+  const live = domainEnv().liveErrors?.(d) || null;
+  const errors = Object.entries(live || {}).map(([id, e]) => `${id}: ${String(e).split('\n').slice(-3).join(' ').slice(0, 300)}`);
   return [
     '<editor_state>',
     `playhead: ${r3(s.time)}s · selected: ${sel.length ? sel.join(', ') : 'nothing'}`,
@@ -358,7 +390,7 @@ function coerceParam(def: LibraryItem['params'][number], v: any): { ok: boolean;
 type PendingParts = { id: string; label: string; stagger?: number }[];
 
 function applySpec(p: Project, c: Clip, spec: any, warnings: string[], pending?: PendingParts) {
-  const lib = S().library!;
+  const lib = envLib();
   const label = `"${c.name}"`;
   if (typeof spec.name === 'string' && spec.name.trim()) c.name = spec.name.trim();
   if (isNum(spec.start)) c.start = r3(Math.max(0, spec.start));
@@ -557,7 +589,7 @@ async function resolveParts(d: DocHandle, pending: PendingParts, warnings: strin
   for (const { id, label, stagger } of pending) {
     const c = d.get().project.clips.find((x) => x.id === id);
     if (!c) continue;
-    const tree = await loadClipParts(c);
+    const tree = await loadClipParts(c, d.get().project.globals || []);
     if (!tree) {
       warnings.push(`${label}: couldn't read the parts of this mobject (does its code run?)`);
       continue;
@@ -584,9 +616,9 @@ function nameNewTrack(p: Project, c: Clip, existing: Set<string>) {
  * How a code clip's parts read on the timeline (its rows): "0 title (Text)", "1.2 x_label (Text)"…
  * plus a warning when a VGroup's elements were built without a variable name (unlabelled rows).
  */
-async function partsOutline(c: Clip, warnings: string[]): Promise<string[] | undefined> {
+async function partsOutline(c: Clip, warnings: string[], globals: Project['globals']): Promise<string[] | undefined> {
   if (!c.code) return undefined;
-  const tree = await loadClipParts(c);
+  const tree = await loadClipParts(c, globals || []);
   if (!tree || !isGroupTree(tree)) return undefined;
   const out: string[] = [];
   const unnamed: string[] = [];
@@ -668,7 +700,7 @@ function buildCameraKeys(keys: any) {
   let prev = { x: 0, y: 0, z: 0, zoom: 1, theta: 0, phi: 0, gamma: 0 };
   return list.map((k: any) => {
     const pick = (f: keyof typeof prev) => (isNum(k[f]) ? k[f] : prev[f]);
-    const key = { id: uid('ck'), t: r3(Math.max(0, k.t)), x: pick('x'), y: pick('y'), z: pick('z'), zoom: Math.max(0.05, pick('zoom')), theta: pick('theta'), phi: pick('phi'), gamma: pick('gamma'), ease: S().library!.animations.rates.includes(k.ease) ? k.ease : 'smooth' };
+    const key = { id: uid('ck'), t: r3(Math.max(0, k.t)), x: pick('x'), y: pick('y'), z: pick('z'), zoom: Math.max(0.05, pick('zoom')), theta: pick('theta'), phi: pick('phi'), gamma: pick('gamma'), ease: envLib().animations.rates.includes(k.ease) ? k.ease : 'smooth' };
     prev = key;
     return key;
   });
@@ -676,7 +708,7 @@ function buildCameraKeys(keys: any) {
 
 const impls: Record<string, Impl> = {
   async add_clips({ clips }, d) {
-    const lib = S().library!;
+    const lib = envLib();
     if (!Array.isArray(clips) || !clips.length) return { ok: false, text: 'clips must be a non-empty array', summary: 'Add clips: nothing to add' };
     const warnings: string[] = [];
     const added: Clip[] = [];
@@ -718,7 +750,7 @@ const impls: Record<string, Impl> = {
     for (const c of added) {
       const cur = p.clips.find((x) => x.id === c.id);
       if (!cur) continue;
-      const parts = errors[cur.id] ? undefined : await partsOutline(cur, warnings);
+      const parts = errors[cur.id] ? undefined : await partsOutline(cur, warnings, d.get().project.globals || []);
       rows.push({ id: cur.id, name: cur.name, track: p.tracks.find((t) => t.id === cur.track)?.name, start: cur.start, end: r3(cur.start + cur.duration), ...(parts ? { parts } : {}) });
     }
     return finish(
@@ -746,7 +778,12 @@ const impls: Record<string, Impl> = {
           continue;
         }
         const before = { track: c.track, start: c.start, duration: c.duration };
-        const { id, ...rest } = spec;
+        const { id, code_edits: edits, ...rest } = spec;
+        if (Array.isArray(edits) && edits.length) {
+          const r = applyCodeEdits(typeof rest.code === 'string' ? rest.code : c.code || '', edits);
+          if (r.error) warnings.push(`"${c.name}": code_edits not applied, ${r.error}`);
+          else spec.code = rest.code = r.code;
+        }
         applySpec(p, c, rest, warnings, pending);
         if (before.track !== c.track || before.start !== c.start || before.duration !== c.duration) moved.push(c.id);
         touched.push(c.id);
@@ -772,7 +809,7 @@ const impls: Record<string, Impl> = {
     for (const spec of updates) {
       const c = typeof spec?.code === 'string' ? p.clips.find((x) => x.id === spec.id || x.name === spec.id) : null;
       if (!c || errors[c.id]) continue;
-      const o = await partsOutline(c, warnings);
+      const o = await partsOutline(c, warnings, d.get().project.globals || []);
       if (o) parts[c.id] = o;
     }
     return finish({ updated: touched, parts, warnings: [...warnings, ...notes], errors }, touched.length ? `Updated ${names.length > 3 ? `${names.length} clips` : names.join(', ')}` : 'Update failed');
@@ -953,7 +990,7 @@ const impls: Record<string, Impl> = {
   },
 
   async get_item({ item }) {
-    const lib = S().library!;
+    const lib = envLib();
     const it = lib.items.find((i) => i.id === item);
     if (!it) return { ok: false, text: `unknown item "${item}"`, summary: `Item ${item}: not found` };
     const extra = it.prelude ? { fn: it.fn, definition: it.prelude, source: it.source, license: it.license, non_commercial: !!it.nc } : {};
@@ -984,7 +1021,7 @@ const impls: Record<string, Impl> = {
     d.setTime(Number(time) || 0);
     const p = d.get().project;
     const sel = Array.isArray(select) ? select.filter((id: string) => p.clips.find((c) => c.id === id)) : null;
-    if (d.active()) useStore.setState({ playing: false });
+    domainEnv().stopPlayback?.(d);
     if (sel) d.set({ selection: sel, selectedKey: null });
     const now = d.get();
     return { ok: true, text: JSON.stringify({ time: now.time, selected: sel ?? now.selection }), summary: `Playhead → ${r3(now.time)}s` };

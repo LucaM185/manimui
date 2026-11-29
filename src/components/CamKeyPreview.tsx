@@ -2,7 +2,7 @@
 // rendered output frame at the key's time (the engine's /frame without the editor `view` override).
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { base } from '../engine';
+import { fetchFramePixels } from '../engine';
 import { useStore } from '../store';
 import type { FrameMeta, Project } from '../types';
 import type { AnchorRect } from './AnimPicker';
@@ -18,15 +18,8 @@ const cache = new WeakMap<Project, Map<string, Shot>>();
 const lastShown = new Map<string, Shot>();
 
 async function renderAt(project: Project, t: number, w: number, h: number): Promise<Shot> {
-  const r = await fetch(`${base()}/frame`, {
-    method: 'POST',
-    // same engine state as the live preview (no rebuild of the scene); thumb: queued behind live frames
-    body: JSON.stringify({ project, t, w, h, thumb: true, state: useStore.getState().sessionId }),
-  });
-  if (!r.ok) throw new Error(`engine returned ${r.status}`);
-  const meta: FrameMeta = JSON.parse(decodeURIComponent(r.headers.get('X-Meta') || '{}'));
-  const buf = await r.arrayBuffer();
-  return { img: new ImageData(new Uint8ClampedArray(buf), meta.w, meta.h), cam: meta.camera };
+  const { meta, pixels } = await fetchFramePixels({ project, t, w, h, thumb: true, state: useStore.getState().sessionId });
+  return { img: new ImageData(pixels, meta.w, meta.h), cam: meta.camera };
 }
 
 const fmtCam = (c: FrameMeta['camera'] | undefined) => {

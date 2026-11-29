@@ -4,6 +4,7 @@
 // something in it, named after the project — renaming the project renames the file.
 import { useSessions, useStore } from './store';
 import { activeSid, docHandle } from './sessions';
+import { flushLinked, requestAttach } from './serviceSync';
 
 const DELAY = 700;
 
@@ -46,12 +47,16 @@ function queue(sid: string, force: boolean): Promise<boolean> {
 async function write(sid: string, force: boolean): Promise<boolean> {
   const h = docHandle(sid);
   if (!h.alive()) return true; // closed meanwhile (it was flushed before closing)
+  // the project service (MCP) has this file open: it owns and saves it
+  if (h.get().svc) return flushLinked(sid);
   const { project, filePath, dirty } = h.get();
   if (!force && !dirty) return true;
   // an empty "Untitled" project isn't worth a file until something is put in it
   if (!force && !filePath && !project.clips.length) return true;
   const r = await window.studio.autosaveProject(filePath, project);
   if (r.disabled) return true;
+  // the project service opened this file meanwhile: link the tab (its edits get merged there)
+  if (r.linked) { requestAttach(sid); return true; }
   if (r.error || !r.path) {
     if (r.error !== lastError) useStore.getState().toast(`Could not save “${project.settings.name}”: ${r.error}`, 'error');
     lastError = r.error || '';

@@ -126,6 +126,29 @@ export default function Timeline() {
     if (x > el.scrollLeft + el.clientWidth - 40 || x < el.scrollLeft + HEADER_W) el.scrollLeft = Math.max(0, x - HEADER_W - 60);
   }, [time, playing, zoom]);
 
+  // a click in the viewer: scroll the clip (or the picked part's row) into view and flash it
+  const reveal = useStore((s) => s.timelineReveal);
+  const lanesRef = useRef<HTMLDivElement>(null);
+  const [ring, setRing] = useState<{ n: number; x: number; y: number; w: number; h: number } | null>(null);
+  useLayoutEffect(() => {
+    const sc = scrollRef.current, lanes = lanesRef.current;
+    if (!reveal || !sc || !lanes) return;
+    const q = (sel: string) => lanes.querySelector<HTMLElement>(sel);
+    const el = (reveal.path !== undefined && q(`[data-clip-part="${CSS.escape(reveal.clip)}"][data-part="${CSS.escape(reveal.path)}"]`)) || q(`[data-clip="${CSS.escape(reveal.clip)}"]`);
+    if (!el) return;
+    const er = el.getBoundingClientRect(), lr = lanes.getBoundingClientRect(), sr = sc.getBoundingClientRect();
+    // the part of the scroller not covered by the sticky ruler / track headers
+    const top = sr.top + RULER_H, bottom = sr.top + sc.clientHeight;
+    const left = sr.left + HEADER_W, right = sr.left + sc.clientWidth;
+    let dy = 0, dx = 0;
+    if (er.top < top || er.bottom > bottom) dy = (er.top + er.bottom) / 2 - (top + bottom) / 2;
+    if (er.left < left || er.right > right) dx = er.width <= right - left - 48 ? (er.left + er.right) / 2 - (left + right) / 2 : er.left - left - 24;
+    if (dx || dy) sc.scrollTo({ top: sc.scrollTop + dy, left: sc.scrollLeft + dx, behavior: 'smooth' });
+    setRing({ n: reveal.n, x: er.left - lr.left, y: er.top - lr.top, w: er.width, h: er.height });
+    const t = setTimeout(() => setRing((r) => (r?.n === reveal.n ? null : r)), 1100);
+    return () => clearTimeout(t);
+  }, [reveal]);
+
   // cmd/ctrl + wheel zoom around the cursor
   useEffect(() => {
     const el = scrollRef.current!;
@@ -1009,7 +1032,7 @@ export default function Timeline() {
             {tracks.map((t, i) => (
               <div
                 key={t.id}
-                className={`tl-head ${t.hidden ? 'is-hidden' : ''} ${drag?.kind === 'track' && drag.id === t.id ? 'is-dragging' : ''} ${trackH[i] > LANE_H ? 'has-parts' : ''}`}
+                className={`tl-head ${t.hidden ? 'is-hidden' : ''} ${clips.some((c) => c.track === t.id && selection.includes(c.id)) ? 'has-sel' : ''} ${drag?.kind === 'track' && drag.id === t.id ? 'is-dragging' : ''} ${trackH[i] > LANE_H ? 'has-parts' : ''}`}
                 style={{ height: trackH[i], ['--lane-h' as any]: `${LANE_H}px` }}
                 onContextMenu={(e) => trackMenu(e, i)}
               >
@@ -1069,6 +1092,7 @@ export default function Timeline() {
           {/* lanes */}
           <div
             className="tl-lanes"
+            ref={lanesRef}
             onContextMenu={laneMenu}
             onPointerDown={(e) => {
               if (e.target !== e.currentTarget && !(e.target as HTMLElement).classList.contains('lane')) return;
@@ -1081,6 +1105,7 @@ export default function Timeline() {
               <div key={t.id} className={`lane ${i % 2 ? 'odd' : ''} ${t.hidden ? 'is-hidden' : ''} ${t.locked ? 'is-locked' : ''}`} style={{ top: trackTop[i], height: trackH[i] }} />
             ))}
             <div className="lane-past-end" style={{ left: duration * zoom, height: lanesH }} />
+            {ring && <div key={ring.n} className="tl-reveal" style={{ left: ring.x, top: ring.y, width: ring.w, height: ring.h }} />}
             {clips.map((c) => {
               const ti = trackIdx[c.track];
               if (ti === undefined) return null;

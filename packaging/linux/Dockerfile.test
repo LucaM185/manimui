@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y /tmp/pkg/*.deb && rm -rf /var/lib/apt/l
 RUN useradd -m tester
 WORKDIR /t
 RUN npm init -y >/dev/null && npm i --no-audit --no-fund playwright@1.49.1 >/dev/null
-COPY tests/linux_smoke.mjs tests/settings.mjs tests/linux_update.mjs /t/tests/
+COPY tests/linux_smoke.mjs tests/settings.mjs tests/linux_update.mjs tests/latex_install.mjs /t/tests/
 COPY engine/tests /t/engine-tests
 COPY ${REL}/*.AppImage /t/
 RUN chmod +x /t/*.AppImage && chown -R tester /t

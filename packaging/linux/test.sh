@@ -26,6 +26,9 @@ echo "== .deb: Settings tab test"
 run_retry 'cd /t && MS_APP=/opt/ManimUI/manimui xvfb-run -a -s "-screen 0 2560x1440x24" node tests/settings.mjs' || { fail=1; failed+=('.deb Settings test'); }
 echo "== AppImage: Linux smoke test"
 run_retry 'cd /t && APPIMAGE_EXTRACT_AND_RUN=1 MS_TAG=appimage MS_APP=$(ls /t/*.AppImage) xvfb-run -a -s "-screen 0 1920x1080x24" node tests/linux_smoke.mjs' || { fail=1; failed+=('AppImage smoke test'); }
+# real download (~130 MB) into the tester's ~/.TinyTeX; the image's apt TeX Live is hidden from the app
+echo "== .deb: Install LaTeX (TinyTeX) from the Equation's error"
+run_retry 'cd /t && MS_APP=/opt/ManimUI/manimui MS_TINYTEX_DIR=default xvfb-run -a -s "-screen 0 1920x1080x24" node tests/latex_install.mjs' || { fail=1; failed+=('.deb Install LaTeX test'); }
 if [ $fail = 0 ]; then echo "LINUX TESTS PASS"; else
   echo "LINUX TESTS FAILED: ${failed[*]}"
   for f in "${failed[@]}"; do echo "::error title=Linux test failed::$f (search the log for its == section and ✗ lines)"; done

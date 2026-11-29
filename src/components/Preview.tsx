@@ -12,6 +12,8 @@ import RotateGizmo from './RotateGizmo';
 import { basis, boxCorners, convexHull, isTilted, inPolygon, IDENTITY_CAM, orbit, pan, polyArea, projector, zoomAt, type Projector, type Pt, type V3 } from '../view3d';
 import { cameraToEditorView, currentNavView, exitEditorView, navTarget, setNavView, stageSize, stopNavAnim, type NavTarget } from '../nav';
 import { Crop, Video } from 'lucide-react';
+import LatexInstall from './LatexInstall';
+import { isLatexMissing, useLatex } from '../latex';
 import { cachedParts, findNode, isGroupTree, movePart, openKey, parentPath, partAt, partBox, partName, pathChain, useClipParts } from '../parts';
 import type { PartNode } from '../types';
 
@@ -73,6 +75,9 @@ function nearestAxis(v: number, targets: number[], tol: number) {
 // camera's view as a crop box. The overview is frozen during a gesture so the stage doesn't refit under the cursor.
 // The full-scene overview is a 2D tool: with a tilted (3D) camera the preview looks through the camera instead.
 let frozenView: Cam | null = null;
+/** a new "show this clip on the timeline" request (n changes every time so repeated clicks flash again) */
+const revealNext = (clip: string, path?: string) => ({ clip, path, n: (useStore.getState().timelineReveal?.n ?? 0) + 1 });
+
 type ViewState = { selection: string[]; camFullView: boolean; project: import('../types').Project; time: number; editorView: Cam | null };
 export function previewView(s: ViewState): (Cam & { grid?: boolean }) | null {
   // free editor view (CAD-style navigation; also while the camera is selected); a ground grid helps to read 3D views
@@ -198,12 +203,17 @@ export default function Preview() {
     };
     reqRef.current = req;
     req();
+    // LaTeX just got installed: the same project now renders its formulas
+    const unsubTex = useLatex.subscribe((l, prev) => l.epoch !== prev.epoch && req());
     const unsub = useStore.subscribe((s, prev) => {
       if (!s.animPreview && prev.animPreview) return req();
       if (s.project !== prev.project || s.time !== prev.time || s.port !== prev.port || s.engineStatus !== prev.engineStatus || s.playing !== prev.playing || s.interacting !== prev.interacting || s.renderQuality !== prev.renderQuality || s.gl !== prev.gl) req();
       else if ((s.selection !== prev.selection || s.camFullView !== prev.camFullView || s.editorView !== prev.editorView) && JSON.stringify(previewView(s)) !== JSON.stringify(previewView(prev))) req();
     });
-    return unsub;
+    return () => {
+      unsub();
+      unsubTex();
+    };
   }, [stage, fetcher]);
 
   // ------------------------------------------------------------------ animation-picker preview
@@ -387,7 +397,7 @@ export default function Preview() {
     const st = useStore.getState();
     // show its row on the timeline (and the rows of the groups it is in)
     const want = [clipId, ...pathChain(path).slice(0, -1).map((p) => openKey(clipId, p))].filter((k) => !st.partsOpen.includes(k));
-    useStore.setState({ selection: [clipId], selectedKey: null, selectedPart: { clip: clipId, path }, ...(want.length ? { partsOpen: [...st.partsOpen, ...want] } : {}) });
+    useStore.setState({ selection: [clipId], selectedKey: null, selectedPart: { clip: clipId, path }, ...(want.length ? { partsOpen: [...st.partsOpen, ...want] } : {}), timelineReveal: revealNext(clipId, path) });
     // a double-click opens the clip's parameters; picking a sibling shows the part's timing/position
     revealInspector(clipId, section);
   };
@@ -477,6 +487,7 @@ export default function Preview() {
       return;
     }
     let ids = st.selection;
+    useStore.setState({ timelineReveal: revealNext(b.clip.id) });
     if (e.shiftKey || e.metaKey) {
       st.select([b.clip.id], true);
       return;
@@ -981,7 +992,10 @@ export default function Preview() {
   const selectedBoxes = boxes.filter((b) => selection.includes(b.clip.id));
   const hoverBox = hover && !selection.includes(hover) ? boxes.find((b) => b.clip.id === hover) : null;
   const errors = meta?.errors || {};
-  const errorEntries = Object.entries(errors);
+  const allErrors = Object.entries(errors);
+  // "LaTeX is not installed" is the same for every formula: one row with the Install button
+  const latexClips = allErrors.filter(([, msg]) => isLatexMissing(msg)).map(([id]) => project.clips.find((c) => c.id === id)?.name || id);
+  const errorEntries = allErrors.filter(([, msg]) => !isLatexMissing(msg));
   const selectedHidden = selection.length === 1 && selection[0] !== CAMERA_ID && !selection[0].startsWith(MORPH_SEL) && !boxes.find((b) => b.clip.id === selection[0]);
 
   return (
@@ -1139,9 +1153,15 @@ export default function Preview() {
           {selectedHidden && !animPreview && (
             <div className="stage-note">The selected clip isn’t on screen at the playhead</div>
           )}
-          {errorEntries.length > 0 && (
+          {(errorEntries.length > 0 || latexClips.length > 0) && (
             <div className="stage-errors">
-              {errorEntries.slice(0, 3).map(([id, msg]) => {
+              {latexClips.length > 0 && (
+                <div className="stage-latex" data-testid="stage-latex" onPointerDown={(e) => e.stopPropagation()}>
+                  <b>{latexClips.slice(0, 2).join(', ')}{latexClips.length > 2 ? ` +${latexClips.length - 2}` : ''}</b>
+                  <LatexInstall />
+                </div>
+              )}
+              {errorEntries.slice(0, latexClips.length ? 2 : 3).map(([id, msg]) => {
                 const c = project.clips.find((c) => c.id === id);
                 return (
                   <div key={id} className="stage-error" onClick={() => (c?.code ? editClipCode(id) : revealInspector(id, 'params'))}>

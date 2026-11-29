@@ -21,6 +21,8 @@
     "test:search": "engine/.venv/bin/python engine/tests/test_search.py",
     "test:gallery": "engine/.venv/bin/python -W ignore engine/tests/test_gallery.py",
     "test:e2e": "vite build && node tests/e2e.mjs",
+    "test:mcp": "vite build && node tests/mcp.mjs",
+    "test:mcp-projects": "vite build && node tests/mcp_projects.mjs",
     "test:e2e3d": "vite build && node tests/e2e3d.mjs",
     "test:projects": "vite build && node tests/projects.mjs",
     "test:globals": "vite build && node tests/globals.mjs",
@@ -49,13 +51,16 @@
     "release": "scripts/release.sh",
     "release:mac": "scripts/release-mac.sh",
     "test:linux-update": "packaging/linux/test-update.sh",
+    "test:latex": "vite build && node tests/latex_install.mjs",
     "test:fit": "vite build && node tests/timeline_fit.mjs",
     "test:stagefit": "vite build && node tests/stage_fit.mjs",
+    "test:reveal": "vite build && node tests/timeline_reveal.mjs",
     "test:group": "vite build && node tests/group_clips.mjs",
     "test:blocks": "vite build && node tests/agent_blocks.mjs",
     "test:cutoff": "vite build && node tests/agent_cutoff.mjs",
     "test:chats": "vite build && node tests/agent_history.mjs",
-    "test:aiprovider": "vite build && node tests/ai_provider.mjs"
+    "test:aiprovider": "vite build && node tests/ai_provider.mjs",
+    "test:images": "vite build && node tests/agent_images.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11"

@@ -7,7 +7,7 @@ run in worker threads and hand jobs over through a priority queue.
   GET  /health
   GET  /library                      -> items, categories, animation catalogue
   GET  /search?q=...                 -> hybrid semantic + keyword search over the library
-  POST /frame   {project,t,w,h,thumb?} -> raw RGBA bytes, X-Meta header (JSON, uri-encoded)
+  POST /frame   {project,t,w,h,thumb?} -> raw RGBA bytes, metadata as a JSON suffix (meta_in_body: true) or legacy X-Meta header
                                    thumb: true renders after the live preview (timeline key previews)
   POST /code    {project}            -> {code}
   POST /project-gif {project,w?,h?,frames?,poster_t?} -> {gif, png} data URLs (a saved version's preview)
@@ -168,6 +168,7 @@ def gl_info(ctx):
 # --------------------------------------------------------------------------------------
 class Renderer:
     def __init__(self):
+        self.frame_watchdog = None
         self.camera = Camera(resolution=(1280, 720), background_color="#1e1e1e")
         # moderngl's default (gc_mode None) never frees a buffer / vertex array / texture whose
         # Python object dies: every rebuilt mobject leaked its GPU buffers (GBs after a long
@@ -279,7 +280,16 @@ class Renderer:
             shown["zoom"] = max(shown["zoom"], 1e-3)
             grid = bool(view.get("grid"))
         rt.apply_camera(self.camera.frame, shown)
-        mobs, info = timeline.frame(float(t), collect_info=True)
+        # A cold scene builds many independent factories. Only charge a stalled factory
+        # its own time; otherwise a healthy clip inherits the elapsed time of its siblings
+        # and gets permanently marked as a failed factory.
+        def before_clip():
+            if time.perf_counter() - t0 >= FRAME_TIMEOUT:
+                raise TimeoutError("preview frame exceeded its time budget")
+            self.frame_watchdog.arm()
+
+        mobs, info = timeline.frame(float(t), collect_info=True,
+                                    before_clip=before_clip if self.frame_watchdog else None)
         if grid:
             mobs = [self.ground_grid()] + mobs
         arr = self.render(mobs)
@@ -905,18 +915,20 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Access-Control-Allow-Headers", "*")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Expose-Headers", "X-Meta")
+        self.send_header("Access-Control-Expose-Headers", "X-Meta, X-Pixel-Bytes")
 
-    def _send(self, code, body: bytes, ctype="application/json", headers=None):
+    def _send(self, code, body: bytes, ctype="application/json", headers=None, suffix=b""):
         self.send_response(code)
         self._cors()
         self.send_header("Content-Type", ctype)
-        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Content-Length", str(len(body) + len(suffix)))
         self.send_header("Cache-Control", "no-store")
         for k, v in (headers or {}).items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
+        if suffix:
+            self.wfile.write(suffix)
 
     def _json(self, obj, code=200):
         self._send(code, json.dumps(obj).encode())
@@ -1015,8 +1027,13 @@ class Handler(BaseHTTPRequestHandler):
                 # timeline key previews share this endpoint but must not cut in front of the live preview
                 prio = 3 if body.get("thumb") else 0
                 fut = submit(prio, lambda r: r.frame(body["project"], body.get("t", 0), body.get("w", 1280), body.get("h", 720), body.get("view"), body.get("state")))
-                data, meta = fut.result(timeout=120)
+                data, meta = fut.result(timeout=FRAME_TIMEOUT)
                 meta["seq"] = seq
+                if body.get("meta_in_body"):
+                    # Per-clip geometry can exceed the HTTP parser's header limit on dense diagrams.
+                    return self._send(200, data, "application/octet-stream",
+                                      {"X-Pixel-Bytes": str(len(data))},
+                                      suffix=json.dumps(meta, separators=(",", ":")).encode("utf-8"))
                 return self._send(200, data, "application/octet-stream",
                                   {"X-Meta": urllib.parse.quote(json.dumps(meta))})
             if path == "/clip-thumb":
@@ -1172,6 +1189,7 @@ class Handler(BaseHTTPRequestHandler):
 
 PARTS_CACHE: dict = {}
 
+FRAME_TIMEOUT = 120
 JOB_TIMEOUT = float(os.environ.get("MANIMUI_JOB_TIMEOUT", "20"))
 
 
@@ -1283,6 +1301,7 @@ def main():
     log(f"listening on {port}, data={DATA_DIR}")
 
     watchdog = _Watchdog(JOB_TIMEOUT)
+    renderer.frame_watchdog = watchdog
 
     while True:
         job = next_job()

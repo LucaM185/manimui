@@ -77,12 +77,30 @@ except Exception:  # pragma: no cover
 
 
 def _latex_hint() -> str:
+    # the app shows an "Install LaTeX" button next to this message (it matches "LaTeX is not installed")
     import sys
     if sys.platform == "darwin":
-        return "install MacTeX (or BasicTeX + `sudo tlmgr install dvisvgm`)"
-    if sys.platform == "win32":
-        return "install MiKTeX (miktex.org) and let it install missing packages on the fly"
-    return "on Ubuntu/Debian: sudo apt install texlive-latex-extra texlive-science dvisvgm"
+        alt = "MacTeX"
+    elif sys.platform == "win32":
+        alt = "MiKTeX (miktex.org)"
+    else:
+        alt = "on Ubuntu/Debian: sudo apt install texlive-latex-extra texlive-science dvisvgm"
+    return f"click Install LaTeX in ManimUI (or install it yourself: {alt})"
+
+
+def _tinytex_roots():
+    """Where TinyTeX lives: the folder ManimUI's "Install LaTeX" uses (MANIMUI_TINYTEX_DIR, set by
+    the app) and TinyTeX's own default locations (an R / Quarto user may already have it)."""
+    import sys
+    roots = [os.environ.get("MANIMUI_TINYTEX_DIR", "")]
+    home = os.path.expanduser("~")
+    if sys.platform == "darwin":
+        roots.append(os.path.join(home, "Library", "TinyTeX"))
+    elif os.name == "nt":
+        roots += [os.path.join(os.environ.get(v, ""), "TinyTeX") for v in ("APPDATA", "ProgramData") if os.environ.get(v)]
+    else:
+        roots.append(os.path.join(home, ".TinyTeX"))
+    return [r for r in dict.fromkeys(roots) if r]
 
 
 try:
@@ -92,23 +110,48 @@ try:
     import shutil as _shutil
     from manimlib.utils import tex_file_writing as _tfw
 
-    _TEX_DIRS = ["/Library/TeX/texbin", *sorted(_glob.glob("/usr/local/texlive/*/bin/*"), reverse=True)]
+    _SYSTEM_TEX_DIRS = ["/Library/TeX/texbin", *sorted(_glob.glob("/usr/local/texlive/*/bin/*"), reverse=True)]
     if os.name == "nt":  # MiKTeX (per user / all users), TeX Live
-        _TEX_DIRS = [os.path.join(os.environ.get(v, ""), *sub) for v, sub in (
+        _SYSTEM_TEX_DIRS = [os.path.join(os.environ.get(v, ""), *sub) for v, sub in (
             ("LOCALAPPDATA", ("Programs", "MiKTeX", "miktex", "bin", "x64")),
             ("ProgramFiles", ("MiKTeX", "miktex", "bin", "x64")))] + sorted(_glob.glob("C:/texlive/*/bin/windows"), reverse=True)
+    # tests: pretend no TeX is installed except TinyTeX (MacTeX etc. stay invisible)
+    _NO_SYSTEM_TEX = bool(os.environ.get("MANIMUI_NO_SYSTEM_TEX"))
+    _tex_home = [None]
+
+    def _tex_bin_dir():
+        """The first TeX bin folder that has both latex and dvisvgm: the one on PATH, the usual
+        install folders (GUI launches don't always inherit the shell PATH a TeX install extends),
+        then TinyTeX. Looked up again until found, so a TinyTeX installed while the app runs is
+        used by the next formula."""
+        d = _tex_home[0]
+        if d and _shutil.which("latex", path=d):
+            return d
+        dirs = []
+        if not _NO_SYSTEM_TEX:
+            on_path = _shutil.which("latex")
+            dirs += ([os.path.dirname(on_path)] if on_path else []) + _SYSTEM_TEX_DIRS
+        for root in _tinytex_roots():
+            dirs += sorted(_glob.glob(os.path.join(root, "bin", "*")))
+        for d in dirs:
+            if _shutil.which("latex", path=d) and _shutil.which("dvisvgm", path=d):  # (adds .exe on Windows)
+                _tex_home[0] = d
+                os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")  # kpsewhich, exports
+                return d
+        return None
 
     def _find_tex_bin(name):
-        found = _shutil.which(name)
-        if found:
+        d = _tex_bin_dir()
+        found = _shutil.which(name, path=d) if d else None
+        if found or _NO_SYSTEM_TEX:
             return found
-        # GUI launches don't always inherit the shell PATH that a TeX install extends
-        for d in _TEX_DIRS:
-            found = _shutil.which(name, path=d)  # (adds .exe on Windows)
+        # a partial install (latex without dvisvgm…): use what there is, the error names the rest
+        found = _shutil.which(name)
+        for d in [] if found else _SYSTEM_TEX_DIRS:
+            found = _shutil.which(name, path=d)
             if found:
-                os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")
-                return found
-        return None
+                break
+        return found
 
     import tempfile as _tempfile
 
@@ -1346,7 +1389,7 @@ class Timeline:
     def duration(self):
         return max([c.end for c in self.clips] + [0.0])
 
-    def frame(self, t: float, collect_info: bool = False):
+    def frame(self, t: float, collect_info: bool = False, before_clip=None):
         """Returns (mobjects in draw order, info dict per clip)."""
         mobs = []
         info = {}
@@ -1354,6 +1397,8 @@ class Timeline:
         active = [c for c in self.clips if c.start <= t < c.end]
         active.sort(key=lambda c: -c.layer)
         for c in active:
+            if before_clip is not None:
+                before_clip()
             try:
                 ms = c.mobjects_at(t, self)
                 c.error = None

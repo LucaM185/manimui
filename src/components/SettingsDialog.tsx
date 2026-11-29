@@ -1,4 +1,4 @@
-// Settings popup (top-bar Settings icon, ⌘,): the agent's provider / key / model (AiSettings), preview quality, updates.
+// Settings popup (top-bar Settings icon, ⌘,): the agent's provider / key / model (AiSettings), preview quality, Claude Code connection, updates.
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { useStore } from '../store';
@@ -6,6 +6,7 @@ import { effectiveQuality, QUALITY_ORDER, QUALITY_PRESETS, type RenderQuality } 
 import type { AppSettings } from '../types';
 import UpdatesSection from './UpdatesSection';
 import AiSettings from './AiSettings';
+import ClaudeCodeSection from './ClaudeCodeSection';
 
 export default function SettingsDialog() {
   const quality = useStore((s) => s.renderQuality);
@@ -61,6 +62,8 @@ export default function SettingsDialog() {
               {' · '}{QUALITY_PRESETS[eff].idle} px
             </div>
           </div>
+
+          <ClaudeCodeSection />
 
           <UpdatesSection />
         </div>

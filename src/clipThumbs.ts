@@ -11,11 +11,12 @@ const listeners = new Set<() => void>();
 const lastGood = new Map<string, string>(); // clip id -> last successful url (shown while a new one renders)
 const lastStrip = new Map<string, { url: string; n: number; w: number; h: number; t0: number; t1: number; runs?: number[] }>();
 
-const usedGlobals = (c: Pick<Clip, 'params' | 'code'>) =>
-  globalsFor(c, useStore.getState().project.globals).map((g: GlobalVar) => ({ name: g.name, type: g.type, value: g.value }));
+// the UI renders clips of the project on screen; other callers (agent tools, the project service) pass their project's globals
+const usedGlobals = (c: Pick<Clip, 'params' | 'code'>, globals: GlobalVar[] = useStore.getState().project.globals || []) =>
+  globalsFor(c, globals).map((g: GlobalVar) => ({ name: g.name, type: g.type, value: g.value }));
 
-export function thumbKey(c: Pick<Clip, 'item' | 'params' | 'code' | 'dynamic'>) {
-  const gl = usedGlobals(c);
+export function thumbKey(c: Pick<Clip, 'item' | 'params' | 'code' | 'dynamic'>, globals?: GlobalVar[]) {
+  const gl = usedGlobals(c, globals);
   return JSON.stringify([c.item, c.params, c.code || null, c.dynamic ?? null, ...(gl.length ? [gl] : [])]);
 }
 
@@ -117,6 +118,16 @@ function enqueue(key: string, path: string, body: any) {
   });
 }
 
+/** bumps when failed renders should be tried again (LaTeX was just installed) */
+let generation = 0;
+
+/** Forgets the thumbnails / filmstrips that failed, so the clips on screen request them again. */
+export function retryFailedThumbs() {
+  for (const [k, e] of cache) if (e.error) cache.delete(k);
+  generation++;
+  listeners.forEach((l) => l());
+}
+
 const minimal = (c: Clip) => ({ item: c.item, params: c.params, code: c.code || null, dynamic: c.dynamic });
 
 function useCacheListener() {
@@ -138,7 +149,7 @@ export function useClipThumb(c: Clip | undefined): { url: string | null; error: 
     if (!c || cache.has(key)) return;
     const t = setTimeout(() => enqueue(key, '/clip-thumb', { clip: minimal(c), globals: usedGlobals(c) }), 350);
     return () => clearTimeout(t);
-  }, [key]);
+  }, [key, generation]);
   if (!c) return { url: null, error: null, pending: false };
   const e = cache.get(key);
   if (e?.url) lastGood.set(c.id, e.url);
@@ -209,7 +220,7 @@ export function useClipStrip(c: Clip | undefined, dynamic: boolean, target: Clip
     };
     const t = setTimeout(() => enqueue(key, '/clip-strip', body), 450);
     return () => clearTimeout(t);
-  }, [key]);
+  }, [key, generation]);
   if (!c || !plan) return null;
   const e = cache.get(key);
   const n = plan.times.length;

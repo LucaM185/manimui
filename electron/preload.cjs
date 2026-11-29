@@ -85,6 +85,15 @@ contextBridge.exposeInMainWorld('studio', {
       return () => ipcRenderer.removeListener('update:state', h);
     },
   },
+  latex: {
+    get: () => ipcRenderer.invoke('latex:get'),
+    install: () => ipcRenderer.invoke('latex:install'),
+    onState: (cb) => {
+      const h = (_e, s) => cb(s);
+      ipcRenderer.on('latex:state', h);
+      return () => ipcRenderer.removeListener('latex:state', h);
+    },
+  },
   openExternal: (url) => ipcRenderer.invoke('open-external', url),
   ai: {
     status: () => ipcRenderer.invoke('ai:status'),
@@ -95,6 +104,38 @@ contextBridge.exposeInMainWorld('studio', {
       ipcRenderer.on('ai:event', h);
       return () => ipcRenderer.removeListener('ai:event', h);
     },
+  },
+  svc: {
+    attach: (p) => ipcRenderer.invoke('svc:attach', p),
+    push: (req) => ipcRenderer.invoke('svc:push', req),
+    save: (id) => ipcRenderer.invoke('svc:save', id),
+    detach: (id) => ipcRenderer.send('svc:detach', id),
+    screen: (p) => ipcRenderer.send('svc:screen', p),
+    realpath: (p) => ipcRenderer.invoke('svc:realpath', p),
+    onEvent: (cb) => {
+      const names = ['svc:changed', 'svc:view', 'svc:saved', 'svc:moved', 'svc:closed'];
+      const hs = names.map((n) => { const h = (_e, ev) => cb(n, ev); ipcRenderer.on(n, h); return [n, h]; });
+      return () => hs.forEach(([n, h]) => ipcRenderer.removeListener(n, h));
+    },
+    onRequest: (cb) => ipcRenderer.on('svc:request', async (_e, { reqId, name, payload }) => {
+      let result = null;
+      try { result = await cb(name, payload); } catch (e) { result = { error: String(e && e.message || e) }; }
+      ipcRenderer.send('svc:reply', { reqId, result });
+    }),
+  },
+  mcp: {
+    ready: (tools) => ipcRenderer.send('mcp:ready', tools),
+    result: (id, result) => ipcRenderer.send('mcp:result', { id, result }),
+    onCall: (cb) => {
+      const h = (_e, call) => cb(call);
+      ipcRenderer.on('mcp:call', h);
+      return () => ipcRenderer.removeListener('mcp:call', h);
+    },
+    capture: (opts) => ipcRenderer.invoke('mcp:capture', opts),
+    input: (events) => ipcRenderer.invoke('mcp:input', events),
+    status: () => ipcRenderer.invoke('mcp:status'),
+    addToCodex: () => ipcRenderer.invoke('mcp:addToCodex'),
+    addToClaude: () => ipcRenderer.invoke('mcp:addToClaude'),
   },
   platform: process.platform,
 });

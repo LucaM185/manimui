@@ -14,6 +14,9 @@ files:
   - dist/**/*
   - packaging/icon.png
   - package.json
+# Claude Code runs the MCP bridge with this app's binary (ELECTRON_RUN_AS_NODE): keep it a real file
+asarUnpack:
+  - electron/mcp-bridge.cjs
 # node_modules: electron-builder adds the production dependencies only (electron-updater + its
 # deps); everything the renderer uses is bundled into dist/ by Vite and lives in devDependencies.
 # never ship the developer's .env (API key): the app reads keys from Settings / ~/.config/ManimUI
@@ -72,6 +75,8 @@ deb:
     - libegl1
     - fontconfig
     - libpangocairo-1.0-0
+    # "Install LaTeX" runs TinyTeX's tlmgr, a Perl script (Ubuntu's minimal perl-base lacks its modules)
+    - perl
   fpm:
     - --deb-suggests
     - texlive-latex-extra

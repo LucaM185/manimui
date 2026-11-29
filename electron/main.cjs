@@ -3,6 +3,16 @@ const { app, BrowserWindow, ipcMain, dialog, shell, Menu, nativeTheme } = requir
 const path = require('path');
 const fs = require('fs');
 const { spawn } = require('child_process');
+const mcp = require('./mcp-server.cjs');
+
+// IPC handlers stay callable from the main process itself: the project service (MCP) reuses the
+// same rename / duplicate / trash / version-history code as the window.
+const localHandlers = new Map();
+{
+  const handle = ipcMain.handle.bind(ipcMain);
+  ipcMain.handle = (channel, fn) => { localHandlers.set(channel, fn); return handle(channel, fn); };
+}
+const invokeLocal = (channel, ...args) => localHandlers.get(channel)({ sender: null }, ...args);
 
 // When an AppImage update is installed on quit, electron-updater runs the NEW AppImage once with
 // this set so it can finish installing; there is nothing to install, so leave at once instead of
@@ -26,6 +36,13 @@ const PYTHON = process.env.MANIMUI_PYTHON || (BUNDLED ? path.join(PY_BIN, WIN ? 
 // restarted on it. MANIMUI_SOFTWARE_GL=1 forces it.
 const MESA_DIR = BUNDLED && WIN ? path.join(RES, 'mesa') : null;
 let softwareGL = WIN && process.env.MANIMUI_SOFTWARE_GL === '1';
+// "Install LaTeX" (electron/latex.cjs): TinyTeX in its standard per-user folder, which the engine
+// also searches (MANIMUI_TINYTEX_DIR tells it the exact folder)
+const latex = require('./latex.cjs').createLatexInstaller({
+  python: PYTHON,
+  fetch: (url, opts) => require('electron').net.fetch(url, opts), // system proxy + certificates
+  onState: (s) => send('latex:state', s),
+});
 // AppImages can't ship the setuid chrome-sandbox, and Ubuntu 24.04+ blocks the user-namespace
 // sandbox for unconfined apps, so Electron would abort at launch. The app only loads its own files.
 if (process.platform === 'linux' && process.env.APPIMAGE) app.commandLine.appendSwitch('no-sandbox');
@@ -61,7 +78,7 @@ function startEngine() {
       reject(new Error(`Python environment not found at ${PYTHON}. ${BUNDLED ? 'The installation looks incomplete — reinstall ManimUI.' : 'Run ./setup.sh first.'}`));
       return;
     }
-    const env = { ...process.env, PYTHONWARNINGS: 'ignore', MANIMUI_PLAN: account().plan, MANIMUI_AUTHOR: account().name };
+    const env = { ...process.env, PYTHONWARNINGS: 'ignore', MANIMUI_PLAN: account().plan, MANIMUI_AUTHOR: account().name, MANIMUI_TINYTEX_DIR: latex.dir };
     // Windows spells it "Path", and a spread copy of process.env is case-sensitive: setting PATH
     // next to it would leave the child with two (which one wins is undefined)
     const PK = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
@@ -219,7 +236,9 @@ function createWindow() {
     e.preventDefault();
     flushRenderer(w).then(() => { if (!w.isDestroyed()) w.close(); });
   });
-  win.on('closed', () => { win = null; });
+  win.on('closed', () => { win = null; mcp.rendererGone(); });
+  // a reload drops the renderer's tool handler until it announces itself again
+  win.webContents.on('did-start-navigation', (_e, _url, inPlace, isMain) => { if (isMain && !inPlace) mcp.rendererGone(); });
 }
 
 /** Ask the renderer to write the open project to disk (at most 2.5 s); afterwards the window closes without asking again. */
@@ -300,6 +319,7 @@ ipcMain.handle('project:save', async (_e, { path: p, data, saveAs }) => {
   let out = withHid(data, p || null);
   if (p && target !== p && out && out.historyId) out = { ...out, historyId: forkHistory(out.historyId) };
   else if (!p) out = withHid(data, target);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
   writeAtomic(target, JSON.stringify(out, null, 2));
   app.addRecentDocument(target);
   touchRecent(target);
@@ -373,8 +393,11 @@ function writeAtomic(target, text) {
  * after the project; a project in that folder follows its name (renaming the file). Files
  * opened from elsewhere are saved in place.
  */
-ipcMain.handle('project:autosave', async (_e, { path: p, data }) => {
+/** Autosave write (shared by the window and the project service, which passes `own` for its files). */
+function autosaveTo(p, data, own = false) {
   if (!fileAutosave()) return { disabled: true };
+  // the project service (MCP agents) owns this file: the tab links to it and sends its edits there
+  if (p && !own && mcp.isServicePath(p)) return { linked: true };
   try {
     const dir = projectsDir(true);
     const stem = safeFileName(data && data.settings && data.settings.name);
@@ -396,7 +419,9 @@ ipcMain.handle('project:autosave', async (_e, { path: p, data }) => {
   } catch (e) {
     return { error: String(e.message || e) };
   }
-});
+}
+
+ipcMain.handle('project:autosave', async (_e, { path: p, data }) => autosaveTo(p, data));
 
 ipcMain.handle('project:autosaveEnabled', () => fileAutosave());
 
@@ -567,6 +592,7 @@ ipcMain.handle('projects:trash', async (_e, p) => {
     try { moveFile(thumbFile(p), path.join(dir, 'thumb.json')); } catch (e) { /* no thumb */ }
     writeRecents(readRecents().filter((r) => r.path !== p));
     writeFavorites(readFavorites().filter((x) => x !== p));
+    mcp.fileMoved(p, null);
     return { ok: true, id };
   } catch (e) {
     return { error: String(e.message || e) };
@@ -652,6 +678,7 @@ ipcMain.handle('projects:rename', async (_e, { path: p, name }) => {
     writeRecents([{ path: target, opened }, ...readRecents().filter((r) => r.path !== p && r.path !== target)].sort((a, b) => b.opened - a.opened));
     moveFavorite(p, target);
     if (target !== p) moveChats(p, target);
+    mcp.fileMoved(p, target);
     try {
       // same picture, new file: carry the thumbnail over to the new path / mtime
       const t = JSON.parse(fs.readFileSync(thumbFile(p), 'utf8'));
@@ -1437,7 +1464,7 @@ ipcMain.handle('settings:models', async (_e, draft = {}) => {
 
 ipcMain.handle('ai:status', async () => {
   const t = aiTarget();
-  return { configured: t.configured, model: t.model, provider: t.kind, label: t.label };
+  return { configured: t.configured, model: t.model, provider: t.kind, label: t.label, vision: t.kind === 'custom' ? t.opts.vision !== false : true };
 });
 
 /** Text of an all-text content array (for servers that only take string content). */
@@ -1476,7 +1503,7 @@ function shapeBody(body, t) {
       if (!o.vision) {
         const n = content.filter((p) => p && p.type === 'image_url').length;
         content = content.filter((p) => !p || p.type !== 'image_url');
-        if (n) content.push({ type: 'text', text: `(${n} rendered image${n > 1 ? 's' : ''} left out: image input is off for this model)` });
+        if (n) content.push({ type: 'text', text: `(${n} image${n > 1 ? 's' : ''} left out: image input is off for this model)` });
       }
       if (!o.cache) {
         content = content.map((p) => {
@@ -1799,6 +1826,9 @@ ipcMain.handle('update:openPage', async () => {
   if (RELEASES_PAGE) await shell.openExternal(RELEASES_PAGE);
 });
 
+ipcMain.handle('latex:get', async () => latex.get());
+ipcMain.handle('latex:install', async () => latex.install());
+
 function scheduleUpdateChecks() {
   if (updateMode() === 'source') return;
   const tick = () => {
@@ -1809,17 +1839,61 @@ function scheduleUpdateChecks() {
   setInterval(tick, UPDATE_EVERY_MS).unref();
 }
 
+
+// ------------------------------------------------------------------ project service host (MCP)
+// What the project service (src/service, bundled to dist/service/service.cjs) may do with files,
+// the engine and the version history — the same code paths the window uses.
+function serviceHost() {
+  const { nativeImage } = require('electron');
+  const stripHid = (data) => { if (data && typeof data === 'object') { const { historyId: _h, ...rest } = data; return rest; } return data; };
+  return {
+    enginePort: async () => { await engineReady; return enginePort; },
+    encodePng: async (rgba, w, h) => {
+      const src = Buffer.from(rgba);
+      const bgra = Buffer.alloc(src.length);
+      for (let i = 0; i < src.length; i += 4) { bgra[i] = src[i + 2]; bgra[i + 1] = src[i + 1]; bgra[i + 2] = src[i]; bgra[i + 3] = src[i + 3]; }
+      return nativeImage.createFromBitmap(bgra, { width: w, height: h }).toDataURL();
+    },
+    readProject: (file) => stripHid(JSON.parse(readProjectFile(file))),
+    writeProject: (file, data) => {
+      try {
+        const r = autosaveTo(file, data, true);
+        if (r.disabled) { writeAtomic(file, JSON.stringify(withHid(data, file), null, 2)); return { path: file }; }
+        return r;
+      } catch (e) { return { error: String(e.message || e) }; }
+    },
+    writeProjectAs: (file, data) => {
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const hid = data && data.historyId;
+        writeAtomic(file, JSON.stringify(hid ? { ...data, historyId: forkHistory(hid) } : data, null, 2));
+        touchRecent(file);
+        return { path: file };
+      } catch (e) { return { error: String(e.message || e) }; }
+    },
+    newProjectPath: (name) => (fileAutosave() ? uniqueProjectPath(projectsDir(true), safeFileName(name)) : null),
+    commitVersion: (file, message) => invokeLocal('history:commit', { path: file, message }),
+    rename: (file, name) => invokeLocal('projects:rename', { path: file, name }),
+    duplicate: (file) => invokeLocal('projects:duplicate', file),
+    trash: (file) => invokeLocal('projects:trash', file),
+    recentFiles: () => readRecents().filter((r) => fs.existsSync(r.path)).map((r) => ({ path: r.path, name: path.basename(r.path).replace(/\.manimui$/, ''), opened: r.opened })),
+  };
+}
+
 // ------------------------------------------------------------------ lifecycle
 app.whenReady().then(() => {
   buildMenu();
   startEngine().catch((e) => console.error('[main]', e.message));
   createWindow();
+  mcp.start(() => win, serviceHost());
   setTimeout(() => purgeExpired().catch(() => {}), 15000);
   scheduleUpdateChecks();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });
 });
+
+app.on('will-quit', () => mcp.stop());
 
 app.on('before-quit', () => {
   quitting = true;

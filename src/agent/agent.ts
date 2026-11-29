@@ -12,6 +12,7 @@ import { normalizeProject } from '../ops';
 import { activateSession, activeSid, docHandle, pinStripWhile, type DocHandle } from '../sessions';
 import { flushSave } from '../autosave';
 import { refreshProjectThumb } from '../actions';
+import type { Attachment } from './images';
 
 const MAX_STEPS = 40;
 const MAX_OUT = 120000;
@@ -26,6 +27,8 @@ export type ChatItem =
       id: string;
       kind: 'user';
       text: string;
+      /** images attached to the message (data URLs) */
+      images?: string[];
       /** git commit of the project made right before this message was sent */
       checkpoint?: string;
       checkpointError?: string;
@@ -46,6 +49,8 @@ export interface ChatState {
   phase: 'idle' | 'thinking' | 'writing' | 'tools';
   cost: number;
   draft: string;
+  /** images waiting in the composer, sent with the next message */
+  attachments: Attachment[];
   /** the agent finished while the user was looking at another project */
   unseen: null | 'done' | 'error';
   /** id of this chat in the saved history (set on the first save) */
@@ -53,7 +58,7 @@ export interface ChatState {
   created: number;
 }
 
-const EMPTY: ChatState = { items: [], history: [], running: false, phase: 'idle', cost: 0, draft: '', unseen: null, chatId: null, created: 0 };
+const EMPTY: ChatState = { items: [], history: [], running: false, phase: 'idle', cost: 0, draft: '', attachments: [], unseen: null, chatId: null, created: 0 };
 
 interface AgentsState {
   /** chats by session id */
@@ -240,20 +245,35 @@ function checkpointBefore(run: Run, itemId: string, project: Project, prompt: st
   });
 }
 
-/** Send a message to the agent of a project (by default the one on screen). */
-export async function send(text: string, sid = activeSid()) {
+/** What a message is about, for commit messages and chat titles ("(2 images)" if it has no text). */
+function subjectOf(text: string, images?: string[]) {
+  const n = images?.length || 0;
+  return text.trim() || (n ? `(${n === 1 ? 'image' : `${n} images`})` : '');
+}
+
+/**
+ * Send a message to the agent of a project (by default the one on screen), with the images
+ * attached to it. The images go first, then the text and the editor state, so the cache
+ * breakpoint stays on the last (text) part.
+ */
+export async function send(text: string, sid = activeSid(), images: string[] = []) {
   text = text.trim();
-  if (!text || chatOf(sid).running) return;
+  if ((!text && !images.length) || chatOf(sid).running) return;
   if (!S().library) return;
   const run = runFor(sid);
   if (!run.doc.alive()) return;
   const before = run.doc.get().project;
   const id = iid();
-  pushItem(sid, { id, kind: 'user', text, snapshot: before, historyLen: chatOf(sid).history.length });
-  checkpointBefore(run, id, before, text);
-  setChat(sid, { history: [...chatOf(sid).history, { role: 'user', content: `${text}\n\n${editorState(run.doc)}` }], draft: '', unseen: null });
+  const prompt = subjectOf(text, images);
+  pushItem(sid, { id, kind: 'user', text, ...(images.length ? { images } : {}), snapshot: before, historyLen: chatOf(sid).history.length });
+  checkpointBefore(run, id, before, prompt);
+  const body = `${text || `(See the attached image${images.length > 1 ? 's' : ''}.)`}\n\n${editorState(run.doc)}`;
+  const content: AiMessage['content'] = images.length
+    ? [...images.map((url) => ({ type: 'image_url', image_url: { url } })), { type: 'text', text: body }]
+    : body;
+  setChat(sid, { history: [...chatOf(sid).history, { role: 'user', content }], draft: '', attachments: [], unseen: null });
   run.turnBefore = before;
-  run.turnPrompt = text;
+  run.turnPrompt = prompt;
   run.turnCost = 0;
   run.turnSteps = 0;
   await loop(run);
@@ -311,7 +331,7 @@ export async function saveChat(sid = activeSid()) {
     return it;
   });
   await api.save({
-    id: chatId, path: filePath, sid, project: project.settings.name, title: users[0].text.split('\n')[0].trim(),
+    id: chatId, path: filePath, sid, project: project.settings.name, title: subjectOf(users[0].text, users[0].images).split('\n')[0].trim(),
     created, messages: users.length, cost: c.cost, items, history: c.history,
   });
 }
@@ -554,7 +574,7 @@ export async function rewindTo(itemId: string, sid = activeSid()): Promise<boole
 
   const cur = d.get().project;
   if (cur !== target) {
-    checkpoint(cur, commitMessage(d, 'Before restore', it.text));
+    checkpoint(cur, commitMessage(d, 'Before restore', subjectOf(it.text, it.images)));
     const ids = new Set(target.clips.map((c) => c.id));
     d.set({
       project: target,
@@ -569,7 +589,7 @@ export async function rewindTo(itemId: string, sid = activeSid()): Promise<boole
   }
   const items = chatOf(sid).items;
   const idx = items.findIndex((x) => x.id === itemId);
-  setChat(sid, { items: items.slice(0, idx), history: chatOf(sid).history.slice(0, it.historyLen), draft: it.text, phase: 'idle' });
+  setChat(sid, { items: items.slice(0, idx), history: chatOf(sid).history.slice(0, it.historyLen), draft: it.text, attachments: (it.images || []).map((url, i) => ({ id: iid(), url, name: `image ${i + 1}` })), phase: 'idle' });
   saveChat(sid);
   S().toast(cur !== target ? `Restored the project to before this message${source === 'memory' ? '' : ` (${it.checkpoint!.slice(0, 7)})`} · ⌘Z undoes` : 'Rewound the chat (the project was unchanged)', 'success');
   window.dispatchEvent(new Event('agent:focus'));

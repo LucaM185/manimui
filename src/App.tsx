@@ -18,6 +18,7 @@ import AgentPanel, { AgentTabActions } from './components/AgentPanel';
 import SettingsDialog from './components/SettingsDialog';
 import { useAgent } from './agent/agent';
 import { initUpdates } from './updates';
+import { initLatex } from './latex';
 import { SlidersHorizontal, Sparkles } from 'lucide-react';
 import {
   copySelection,
@@ -156,6 +157,7 @@ export default function App() {
       }
     });
     initUpdates();
+    initLatex();
     window.studio.onClosing(async () => {
       await flushAll();
       const st = useStore.getState();

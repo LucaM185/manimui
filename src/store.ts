@@ -32,6 +32,12 @@ interface State {
   sessionId: string;
   project: Project;
   filePath: string | null;
+  /**
+   * Set while the project service (MCP agents, src/service) also has this file open: it owns the
+   * file, the window sends its edits there and receives the agents' (serviceSync.ts). `base` is the
+   * service's project at revision `rev`, the last version both sides agree on.
+   */
+  svc: { id: string; rev: number; base: Project } | null;
   dirty: boolean;
   past: Project[];
   future: Project[];
@@ -47,6 +53,8 @@ interface State {
   selectedPart: { clip: string; path: string } | null;
   /** group clips whose parts are shown on the timeline: clip ids, and "clipId|path" for opened nested groups */
   partsOpen: string[];
+  /** ask the timeline to scroll to a clip (or one of its part rows) and flash it — set by a click in the viewer */
+  timelineReveal: { clip: string; path?: string; n: number } | null;
   time: number;
   playing: boolean;
   loop: boolean;
@@ -95,7 +103,7 @@ interface State {
 export const newSessionId = () => `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
 
 /** Per-project state: what each open project keeps while another one is on screen. */
-export const DOC_KEYS = ['project', 'filePath', 'dirty', 'past', 'future', 'time', 'selection', 'selectedKey', 'selectedPart', 'partsOpen', 'editorView', 'camFullView', 'codeClip', 'zoom', 'zoomFit'] as const;
+export const DOC_KEYS = ['project', 'filePath', 'svc', 'dirty', 'past', 'future', 'time', 'selection', 'selectedKey', 'selectedPart', 'partsOpen', 'editorView', 'camFullView', 'codeClip', 'zoom', 'zoomFit'] as const;
 export type DocState = Pick<State, (typeof DOC_KEYS)[number]>;
 export const pickDoc = (s: State): DocState => Object.fromEntries(DOC_KEYS.map((k) => [k, s[k]])) as DocState;
 
@@ -153,6 +161,7 @@ export const useStore = create<State>((set, get) => ({
   sessionId: newSessionId(),
   project: newProject(),
   filePath: null,
+  svc: null,
   dirty: false,
   past: [],
   future: [],
@@ -166,6 +175,7 @@ export const useStore = create<State>((set, get) => ({
   selectedKey: null,
   selectedPart: null,
   partsOpen: [],
+  timelineReveal: null,
   time: 0,
   playing: false,
   loop: true,
@@ -213,7 +223,7 @@ export const useStore = create<State>((set, get) => ({
     // the project being left stays open in the background (its agent may still be working)
     stashActive(get());
     useSessions.setState({ activeSince: Date.now() });
-    set({ sessionId: newSessionId(), project: normalizeProject(p), filePath: path, dirty: false, past: [], future: [], selection: [], selectedKey: null, selectedPart: null, partsOpen: [], time: 0, playing: false, editorView: null, inspectorFocus: null, codeClip: null, camFullView: true, zoomFit: true, animPreview: null, meta: null, metaProject: null });
+    set({ sessionId: newSessionId(), project: normalizeProject(p), filePath: path, svc: null, dirty: false, past: [], future: [], selection: [], selectedKey: null, selectedPart: null, partsOpen: [], time: 0, playing: false, editorView: null, inspectorFocus: null, codeClip: null, camFullView: true, zoomFit: true, animPreview: null, meta: null, metaProject: null });
   },
   markSaved: (path) => set({ filePath: path, dirty: false }),
 
