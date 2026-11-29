@@ -32,6 +32,8 @@ Object.assign(env, {
 const app = APP
   ? await electron.launch({ executablePath: APP, args: process.env.MS_NO_SANDBOX ? ['--no-sandbox'] : [], env, timeout: 180000 })
   : await electron.launch({ args: [ROOT], env, cwd: ROOT });
+// the installer's own log lines (electron/latex.cjs prints "[latex] …"): the real cause when CI fails
+app.process().stderr?.on('data', (d) => String(d).split('\n').filter((l) => l.includes('[latex]')).forEach((l) => console.log(`   [app] ${l.trim().slice(0, 600)}`)));
 const win = await app.firstWindow();
 const errors = [];
 win.on('pageerror', (e) => errors.push(e.message));

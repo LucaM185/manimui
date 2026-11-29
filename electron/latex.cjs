@@ -68,6 +68,7 @@ function binDir(root) {
   return null;
 }
 const exe = (name) => (WIN ? `${name}.exe` : name);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const onPath = (name) => (process.env.PATH || '').split(path.delimiter).some((d) => {
   try {
     fs.accessSync(path.join(d, name), fs.constants.X_OK);
@@ -195,8 +196,24 @@ function createLatexInstaller({ python, fetch: fetchFn = globalThis.fetch, onSta
   async function extract(file, work) {
     set({ step: 'extract' });
     if (WIN) {
-      // a 7-Zip self-extractor: `-y` unpacks TinyTeX\ into the working folder (as TinyTeX's script does)
-      await run(file, ['-y'], { cwd: work });
+      // a 7-Zip self-extractor: `-y` unpacks TinyTeX\ into the working folder (as TinyTeX's script
+      // does). Windows Defender scans a freshly written .exe and holds it meanwhile: starting it then
+      // fails with EBUSY / EPERM / EACCES (seen in CI) — wait and try again, up to ~90 s.
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await run(file, ['-y'], { cwd: work });
+          break;
+        } catch (e) {
+          const held = ['EBUSY', 'EPERM', 'EACCES', 'UNKNOWN'].includes(e.code);
+          console.error(`[latex] starting the TinyTeX extractor (attempt ${attempt}): ${e.code || ''} ${e.message}`);
+          if (attempt >= (held ? 30 : 3)) { // (an exit code: a file locked mid-extraction, retried a few times)
+            throw held ? new Error(`Windows did not let the TinyTeX installer run (${e.code}) — an antivirus may be blocking it. Try again in a minute.`) : e;
+          }
+          await sleep(3000);
+        }
+      }
+      // (the folder may appear a moment after the extractor exits)
+      for (let i = 0; i < 60 && !fs.readdirSync(work).some((d) => binDir(path.join(work, d))); i++) await sleep(1000);
     } else {
       // Python's tarfile reads .tar.xz everywhere (GNU tar needs the separate xz tool); the "tar"
       // filter keeps TinyTeX's relative symlinks (latex → pdftex) and refuses paths outside `work`
@@ -204,7 +221,7 @@ function createLatexInstaller({ python, fetch: fetchFn = globalThis.fetch, onSta
       await run(python, ['-I', '-B', '-c', 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter="tar")', file, work]);
     }
     const found = fs.readdirSync(work).map((d) => path.join(work, d)).find((d) => binDir(d));
-    if (!found) throw new Error('the TinyTeX bundle has an unexpected layout');
+    if (!found) throw new Error(`the TinyTeX bundle has an unexpected layout (${fs.readdirSync(work).join(', ')})`);
     return found;
   }
 
@@ -307,11 +324,16 @@ function createLatexInstaller({ python, fetch: fetchFn = globalThis.fetch, onSta
             break;
           } catch (e) {
             if (!WIN || i >= 20) throw e;
-            await new Promise((r) => setTimeout(r, 500));
+            await sleep(500);
           }
         }
       } finally {
-        fs.rmSync(work, { recursive: true, force: true });
+        // (Windows: files an antivirus is still scanning can't go yet; never hide the real error)
+        try {
+          fs.rmSync(work, { recursive: true, force: true, maxRetries: 20, retryDelay: 500 });
+        } catch (e) {
+          console.error('[latex] could not remove', work, e.message);
+        }
       }
     }
     await installPackages();
