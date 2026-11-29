@@ -56,6 +56,8 @@ if (!fresh) {
   check(await win.locator('.ins-latex [data-testid="latex-install"]').isVisible(), 'the inspector shows the same button');
   await win.screenshot({ path: path.join(OUT, '1_missing.png') });
 
+  // every state the main process sends (polling can miss a step: CI downloads 60 MB in < 1 s)
+  await S(() => { window.__latexSteps = []; window.studio.latex.onState((s) => s.step && window.__latexSteps.push(s.step)); });
   await win.locator('[data-testid="stage-latex"] [data-testid="latex-install"]').click();
   await win.waitForSelector('[data-testid="latex-progress"]', { timeout: 15000 });
   check(true, 'clicking it shows progress');
@@ -73,6 +75,7 @@ if (!fresh) {
   }
   const st = await S(() => window.studio.latex.get());
   check(st.state === 'done', `install finished in ${st.dir}: ${st.state}${st.error ? ' — ' + st.error : ''} (${el()})`);
+  for (const x of await S(() => window.__latexSteps)) steps.add(x);
   check(['download', 'extract', 'packages'].every((x) => steps.has(x)), `went through download → extract → packages (${[...steps].join(', ')})`);
   const toast = await win.locator('[data-testid="toast"]', { hasText: 'LaTeX is installed' }).count();
   check(toast > 0, 'a toast says LaTeX is installed');
