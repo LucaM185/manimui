@@ -38,7 +38,8 @@ win.on('pageerror', (e) => errors.push(e.message));
 await win.setViewportSize({ width: 1512, height: 945 });
 await win.waitForSelector('.lib-card', { timeout: 90000 });
 const S = (fn, ...a) => win.evaluate(fn, ...a);
-const fresh = DEFAULT_DIR || !fs.existsSync(TEXDIR);
+// (a CI retry finds the TinyTeX of the first attempt in the default folder)
+const fresh = DEFAULT_DIR ? (await S(() => window.studio.latex.get())).state !== 'done' : !fs.existsSync(TEXDIR);
 
 const tid = await S(() => window.__ms.actions.addItem('tex', { time: 0 }));
 await S(() => window.__ms.store.getState().setTime(1.5));

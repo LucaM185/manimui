@@ -125,7 +125,9 @@ function run(cmd, args, { cwd, env, onLine, windowsBat } = {}) {
  */
 function createLatexInstaller({ python, fetch: fetchFn = globalThis.fetch, onState, dir } = {}) {
   const root = dir || process.env.MANIMUI_TINYTEX_DIR || defaultTinyTexDir();
-  let state = { state: hasTex(root) ? 'done' : 'idle', dir: root };
+  // a marker left by an interrupted install (app quit / crash): offer the install again, it resumes
+  const interrupted = fs.existsSync(path.join(root, '.manimui-installing'));
+  let state = { state: hasTex(root) && !interrupted ? 'done' : 'idle', dir: root };
   let running = null;
 
   const set = (patch) => {
@@ -226,7 +228,8 @@ function createLatexInstaller({ python, fetch: fetchFn = globalThis.fetch, onSta
   function appDownloader() {
     const forced = process.env.MANIMUI_TL_DOWNLOADER === 'app';
     if (!forced && ['curl', 'wget', 'aria2c'].some(onPath)) return null;
-    const script = path.join(__dirname, 'tl-download.cjs').replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
+    // packaged builds: resources/scripts (a real file outside app.asar)
+    const script = __dirname.includes(`${path.sep}app.asar`) ? path.join(process.resourcesPath, 'scripts', 'tl-download.cjs') : path.join(__dirname, 'tl-download.cjs');
     const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
     const dir = /\s/.test(root) ? os.tmpdir() : root;
     const wrapper = path.join(dir, '.manimui-download');
@@ -267,9 +270,24 @@ function createLatexInstaller({ python, fetch: fetchFn = globalThis.fetch, onSta
     }
   }
 
+  // while it's there the engine ignores this TinyTeX (studio_runtime._tex_bin_dir): no formula
+  // compiles against a half-installed package index (and caches "amsmath is missing")
+  const MARKER = '.manimui-installing';
+  const mark = (dir) => fs.writeFileSync(path.join(dir, MARKER), `${process.pid}\n`);
+
   async function doInstall() {
     set({ state: 'installing', step: 'prepare', error: null, received: 0, total: 0, done: 0, count: 0 });
+    try {
+      await installSteps();
+    } finally {
+      fs.rmSync(path.join(root, MARKER), { force: true });
+    }
+    set({ state: 'done', step: null }); // (after the marker is gone: the renderer re-renders on this)
+  }
+
+  async function installSteps() {
     await checkPerl();
+    if (binDir(root)) mark(root);
     if (!binDir(root)) {
       const parent = path.dirname(root);
       fs.mkdirSync(parent, { recursive: true });
@@ -281,6 +299,7 @@ function createLatexInstaller({ python, fetch: fetchFn = globalThis.fetch, onSta
         const file = path.join(work, asset.name);
         await download(asset, file);
         const unpacked = await extract(file, work);
+        mark(unpacked);
         // Windows: an antivirus scanning the fresh files can hold the folder for a moment
         for (let i = 0; ; i++) {
           try {
@@ -297,7 +316,6 @@ function createLatexInstaller({ python, fetch: fetchFn = globalThis.fetch, onSta
     }
     await installPackages();
     if (!hasTex(root)) throw new Error('TinyTeX was installed but latex / dvisvgm are missing');
-    set({ state: 'done', step: null });
   }
 
   return {

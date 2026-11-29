@@ -58,10 +58,10 @@ function launchSpec() {
   return { command: exe, args: [path.join(__dirname, '..')], cwd: path.join(__dirname, '..') };
 }
 
-/** Where the bridge script is on disk (outside app.asar in packaged builds: asarUnpack). */
+/** Where the bridge script is on disk (packaged builds: resources/scripts, a real file outside app.asar). */
 function bridgePath() {
-  const p = path.join(__dirname, 'mcp-bridge.cjs');
-  return p.replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
+  if (__dirname.includes(`${path.sep}app.asar`)) return path.join(process.resourcesPath, 'scripts', 'mcp-bridge.cjs');
+  return path.join(__dirname, 'mcp-bridge.cjs');
 }
 
 /** The stdio server config Claude Code stores (claude mcp add-json). */

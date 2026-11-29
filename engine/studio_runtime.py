@@ -125,16 +125,22 @@ try:
         then TinyTeX. Looked up again until found, so a TinyTeX installed while the app runs is
         used by the next formula."""
         d = _tex_home[0]
-        if d and _shutil.which("latex", path=d):
+        if d and _shutil.which("latex", path=d) and not os.path.exists(os.path.join(d, "..", "..", ".manimui-installing")):
             return d
         dirs = []
         if not _NO_SYSTEM_TEX:
             on_path = _shutil.which("latex")
             dirs += ([os.path.dirname(on_path)] if on_path else []) + _SYSTEM_TEX_DIRS
         for root in _tinytex_roots():
+            # ManimUI's Install LaTeX is still adding packages (electron/latex.cjs): not ready yet.
+            # (TinyTeX for Windows has dvisvgm from the start; its package index is in flux meanwhile)
+            if os.path.exists(os.path.join(root, ".manimui-installing")):
+                continue
             dirs += sorted(_glob.glob(os.path.join(root, "bin", "*")))
         for d in dirs:
             if _shutil.which("latex", path=d) and _shutil.which("dvisvgm", path=d):  # (adds .exe on Windows)
+                if _tex_home[0] != d:
+                    _sty_ok.clear()  # which packages exist depends on the TeX install
                 _tex_home[0] = d
                 os.environ["PATH"] = d + os.pathsep + os.environ.get("PATH", "")  # kpsewhich, exports
                 return d
