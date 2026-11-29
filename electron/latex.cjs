@@ -30,7 +30,7 @@ function defaultTinyTexDir() {
 // The engine drops any \usepackage that is still missing, so a failed extra never breaks formulas.
 const PACKAGES = [
   'dvisvgm', 'standalone', 'preview', 'babel-english', 'doublestroke', 'setspace', 'relsize',
-  'jknapltx', 'rsfs', 'calligra', 'wasy', 'wasysym', 'ragged2e', 'physics', 'microtype',
+  'jknapltx', 'rsfs', 'calligra', 'fundus-calligra', 'wasy', 'wasysym', 'ragged2e', 'physics', 'microtype',
   'xkeyval', 'currfile', 'filehook', 'cm-super',
 ];
 
@@ -68,6 +68,14 @@ function binDir(root) {
   return null;
 }
 const exe = (name) => (WIN ? `${name}.exe` : name);
+const onPath = (name) => (process.env.PATH || '').split(path.delimiter).some((d) => {
+  try {
+    fs.accessSync(path.join(d, name), fs.constants.X_OK);
+    return true;
+  } catch (e) {
+    return false;
+  }
+});
 const hasTex = (root) => {
   const b = binDir(root);
   return !!b && fs.existsSync(path.join(b, exe('latex'))) && fs.existsSync(path.join(b, exe('dvisvgm')));
@@ -204,7 +212,27 @@ function createLatexInstaller({ python, fetch: fetchFn = globalThis.fetch, onSta
     const env = { ...process.env };
     for (const k of Object.keys(env)) if (/^(TEXMF|TEXINPUTS|PERL5LIB|PERLLIB|KPSE)/i.test(k)) delete env[k];
     if (WIN) return run(path.join(b, 'tlmgr.bat'), args, { env, onLine, windowsBat: true });
+    const dl = appDownloader();
+    if (dl) Object.assign(env, { TEXLIVE_DOWNLOAD_PROGRAM: dl, TEXLIVE_DOWNLOAD_ARGS: '' });
     return run(path.join(b, 'tlmgr'), args, { env, onLine });
+  }
+
+  /**
+   * tlmgr downloads with curl / wget / aria2c (or Perl's LWP, rarely installed). A slim Linux may
+   * have none: then it gets ours — this app's binary in Node mode running tl-download.cjs. TeX Live
+   * runs the program through a shell and splits on spaces, so it's a small wrapper script in a
+   * folder without spaces. Returns its path, or null when the system has a downloader.
+   */
+  function appDownloader() {
+    const forced = process.env.MANIMUI_TL_DOWNLOADER === 'app';
+    if (!forced && ['curl', 'wget', 'aria2c'].some(onPath)) return null;
+    const script = path.join(__dirname, 'tl-download.cjs').replace(`${path.sep}app.asar${path.sep}`, `${path.sep}app.asar.unpacked${path.sep}`);
+    const q = (x) => `'${String(x).replace(/'/g, `'\\''`)}'`;
+    const dir = /\s/.test(root) ? os.tmpdir() : root;
+    const wrapper = path.join(dir, '.manimui-download');
+    fs.writeFileSync(wrapper, `#!/bin/sh\nELECTRON_RUN_AS_NODE=1 exec ${q(process.execPath)} ${q(script)} "$@"\n`, { mode: 0o755 });
+    console.error(`[latex] no curl / wget: tlmgr downloads through ${wrapper}`);
+    return wrapper;
   }
 
   async function installPackages() {
